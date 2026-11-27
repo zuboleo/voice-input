@@ -19,7 +19,8 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/$NAME-$VERSION"
 cp -a "$HERE"/. "$TMP/$NAME-$VERSION/"
-rm -rf "$TMP/$NAME-$VERSION/.rpmbuild" "$TMP/$NAME-$VERSION/dist"
+rm -rf "$TMP/$NAME-$VERSION/.rpmbuild" "$TMP/$NAME-$VERSION/dist" "$TMP/$NAME-$VERSION/.git" "$TMP/$NAME-$VERSION/.github"
+find "$TMP/$NAME-$VERSION" -type d -name __pycache__ -prune -exec rm -rf {} +
 
 tar -C "$TMP" -czf "$TOP/SOURCES/$NAME-$VERSION.tar.gz" "$NAME-$VERSION"
 sed -E "s/^(Version:[[:space:]]*).*/\1$VERSION/" "$HERE/packaging/voice-input.spec" > "$TOP/SPECS/voice-input.spec"

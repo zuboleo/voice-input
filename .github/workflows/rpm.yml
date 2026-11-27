@@ -1,0 +1,73 @@
+name: RPM
+on:
+  push:
+    branches: [main]
+    tags: ['[0-9]*.[0-9]*.[0-9]*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: fedora:44
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install build tools
+        run: dnf -y install git rpm-build redhat-rpm-config python3 python3-rpm-macros tar gzip findutils
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check Python syntax and run unit tests
+        run: |
+          python3 -m compileall -q voice_input tests
+          python3 -m unittest discover -s tests -v
+      - name: Validate release tag
+        if: github.ref_type == 'tag'
+        run: |
+          version="$(python3 -c 'from voice_input import __version__; print(__version__)')"
+          test "$GITHUB_REF_NAME" = "$version"
+      - name: Build RPM
+        run: ./build-rpm.sh
+      - name: Verify RPM and generate checksums
+        run: |
+          shopt -s nullglob
+          packages=(dist/*.noarch.rpm)
+          test "${#packages[@]}" -eq 1
+          rpm -qip "${packages[0]}"
+          rpm -qlp "${packages[0]}"
+          cd dist
+          sha256sum *.rpm > SHA256SUMS
+      - uses: actions/upload-artifact@v6
+        with:
+          name: voice-input-rpm-fedora44
+          path: |
+            dist/*.rpm
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: voice-input-rpm-fedora44
+          path: dist
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes *.rpm SHA256SUMS
