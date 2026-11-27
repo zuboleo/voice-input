@@ -14,16 +14,28 @@ def daemon_reload():
     run_systemctl("daemon-reload")
 
 
+def ready():
+    from .config import Config
+    from .models import installed as model_installed
+    from .runtime import installed as runtime_installed
+    cfg = Config.load()
+    return model_installed(cfg.model) and runtime_installed(cfg.backend)
+
+
 def enable_start():
     daemon_reload()
-    run_systemctl("enable", *CORE_SERVICES)
     run_systemctl("enable", TRAY_SERVICE, check=False)
-    for s in CORE_SERVICES:
-        run_systemctl("restart", s)
+    if ready():
+        run_systemctl("enable", *CORE_SERVICES)
+        restart()
+    else:
+        stop()
     run_systemctl("restart", TRAY_SERVICE, check=False)
 
 
 def start():
+    if not ready():
+        raise RuntimeError("Select an installed model and build the selected runtime first.")
     for s in CORE_SERVICES:
         run_systemctl("start", s)
 
@@ -52,6 +64,9 @@ def quit_all():
 
 
 def restart():
+    if not ready():
+        stop()
+        return
     for s in CORE_SERVICES:
         run_systemctl("restart", s)
 

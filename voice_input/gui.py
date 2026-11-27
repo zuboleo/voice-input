@@ -491,7 +491,7 @@ class Window(Adw.ApplicationWindow):
         page.add(installed_group)
 
         available_group = Adw.PreferencesGroup(title="Available models")
-        self.available_model_row = Adw.ComboRow(title="Available to download", subtitle="Built-in or registered models not yet installed")
+        self.available_model_row = Adw.ComboRow(title="Available to download", subtitle="Your registered models not yet installed")
         use_wrapping_combo(self.available_model_row)
         self.available_model_row.connect("notify::selected", self.on_available_model_selection)
         available_group.add(self.available_model_row)
@@ -514,7 +514,7 @@ class Window(Adw.ApplicationWindow):
         self.custom_sha_row = Adw.EntryRow(title="SHA-256 (optional)")
         for row in (self.custom_url_row, self.custom_name_row, self.custom_file_row, self.custom_backend_row, self.custom_args_row, self.custom_sha_row):
             self.custom_expander.add_row(row)
-        add_row = Adw.ActionRow(title="Register and download", subtitle="Official MOSS repository: download → CrispASR conversion → Q8_0 automatically")
+        add_row = Adw.ActionRow(title="Register model", subtitle="Choose Install after registering to download the selected model")
         self.custom_add_button, _ = make_action_button("Add", "folder-download-symbolic", self.on_custom_add)
         add_row.add_suffix(self.custom_add_button); self.custom_expander.add_row(add_row); available_group.add(self.custom_expander)
         page.add(available_group)
@@ -623,7 +623,7 @@ class Window(Adw.ApplicationWindow):
             installed_labels.append(f"{friendly_model_title(m.title, m.filename)}\n{details}")
         if installed_labels:
             self.installed_model_row.set_model(Gtk.StringList.new(installed_labels)); self.installed_model_row.set_sensitive(True)
-            target = select_installed or (cfg.model if cfg.model in self.installed_model_ids else self.installed_model_ids[0])
+            target = select_installed if select_installed in self.installed_model_ids else (cfg.model if cfg.model in self.installed_model_ids else self.installed_model_ids[0])
             self.installed_model_row.set_selected(self.installed_model_ids.index(target))
         else:
             self.installed_model_row.set_model(Gtk.StringList.new(["No installed models"])); self.installed_model_row.set_selected(0); self.installed_model_row.set_sensitive(False)
@@ -640,7 +640,7 @@ class Window(Adw.ApplicationWindow):
             self.available_model_row.set_selected(self.available_model_ids.index(target))
             self.model_install_button.set_visible(True)
         else:
-            self.available_model_row.set_model(Gtk.StringList.new(["All registered models are installed"])); self.available_model_row.set_selected(0); self.available_model_row.set_sensitive(False)
+            self.available_model_row.set_model(Gtk.StringList.new(["No models registered" if not models else "All registered models are installed"])); self.available_model_row.set_selected(0); self.available_model_row.set_sensitive(False)
             self.model_install_button.set_visible(False)
         self.on_installed_model_selection(); self.on_available_model_selection()
 
@@ -702,10 +702,13 @@ class Window(Adw.ApplicationWindow):
         except ValueError: model_title = cfg.model
         if model_ok and runtime_ok:
             state = f"{'Running' if active else 'Stopped'} · {cfg.backend.upper()} · {model_title}"
+        elif not cfg.model:
+            state = "Not ready · Add, install and select a model in Recognition"
         elif not model_ok:
             state = f"Not ready · {model_title} is not downloaded"
         else:
             state = f"Not ready · {cfg.backend.upper()} runtime is not built"
+        self.service_row.set_sensitive(active or (model_ok and runtime_ok))
         self.current_state_row.set_subtitle(state)
         self.backend_state_row.set_subtitle("Runtime ready · active" if runtime_ok else "Runtime not built")
         self._refreshing = False
@@ -886,8 +889,8 @@ class Window(Adw.ApplicationWindow):
                     self.show_toast(f"Cannot add model: {err}", timeout=10); return False
                 self.custom_url_row.set_text(""); self.custom_name_row.set_text(""); self.custom_file_row.set_text("")
                 self.custom_backend_row.set_text("auto"); self.custom_args_row.set_text(""); self.custom_sha_row.set_text(""); self.custom_expander.set_expanded(False)
-                self.reload_model_stores(select_available=m.id); self.show_toast(f"Registered {m.title}; downloading…")
-                GLib.idle_add(lambda: (self.run_model_download(m.id), False)[1]); return False
+                self.reload_model_stores(select_available=m.id); self.show_toast(f"Registered {m.title}. Select Install to download.")
+                return False
             GLib.idle_add(done)
         threading.Thread(target=worker, daemon=True).start()
 

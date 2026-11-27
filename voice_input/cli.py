@@ -73,15 +73,6 @@ def migrate_legacy() -> None:
                 print(f"Removed legacy launcher: {p}")
 
     cfg = Config.load()
-    models = all_models()
-    if not model_installed(cfg.model):
-        installed_ids = [mid for mid in models if model_installed(mid)]
-        if installed_ids:
-            old = cfg.model
-            cfg.model = installed_ids[0]
-            cfg.save()
-            print(f"Selected installed fallback model: {cfg.model} (was {old})")
-
     services.daemon_reload()
     cfg = Config.load()
     if was_running and model_installed(cfg.model) and runtime_installed(cfg.backend):
@@ -105,7 +96,7 @@ def print_status(as_json=False):
         model_path = str(path_for(cfg.model))
         model_ok = model_installed(cfg.model)
     except ValueError:
-        model_title = cfg.model
+        model_title = cfg.model or "No model selected"
         model_path = ""
         model_ok = False
     obj = {
@@ -151,14 +142,18 @@ def cmd_setup(args):
         cfg.threads = args.threads
     cfg.save()
     runtime_install(cfg.backend, jobs=args.jobs)
-    model_install(cfg.model)
+    if args.model:
+        model_install(cfg.model)
     if not in_input_group():
         print("\nKeyboard access requires membership in the input group.")
         user = os.environ.get('USER') or pwd.getpwuid(os.getuid()).pw_name
         print(f"Run once: sudo usermod -aG input {user}")
         print("Then log out and log back in. The rest of setup will continue now.")
     services.enable_start()
-    print(f"\nReady. Hold {cfg.hotkey} to record.")
+    if services.ready():
+        print(f"\nReady. Hold {cfg.hotkey} to record.")
+    else:
+        print("\nSetup incomplete: import, install and select a model in Voice Input.")
     print_status()
 
 
@@ -180,6 +175,8 @@ def cmd_model(args):
     cfg = Config.load()
     models = all_models()
     if args.action == "list":
+        if not models:
+            print("No models registered. Add a model from a Hugging Face or direct file URL.")
         for mid, m in models.items():
             flags = []
             if model_installed(mid): flags.append("installed")
@@ -228,6 +225,10 @@ def cmd_model(args):
         model_info(args.model_id)
         if cfg.model == args.model_id and not args.force:
             raise SystemExit("Refusing to remove active model; switch models first or use --force")
+        if cfg.model == args.model_id:
+            services.stop()
+            cfg.model = ""
+            cfg.save()
         model_remove(args.model_id)
 
 
@@ -296,8 +297,8 @@ def _doctor_report() -> dict:
         detail = f"{mi.title} · {mp}" if ok else f"{mi.title} is not downloaded"
     except ValueError:
         ok = False
-        detail = f"Unknown model id: {cfg.model}"
-    add("model", "Selected model", "ok" if ok else "error", detail)
+        detail = f"Unknown model id: {cfg.model}" if cfg.model else "No model selected"
+    add("model", "Selected model", "ok" if ok else ("error" if cfg.model else "warning"), detail)
 
     rb = runtime_binary(cfg.backend)
     runtime_ok = runtime_installed(cfg.backend)

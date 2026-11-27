@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from .paths import CONFIG_HOME, MODELS_DIR, CRISP_SRC, DATA_HOME, ensure_dirs
@@ -33,7 +33,8 @@ class ModelInfo:
     quant: str = ""
 
 
-BUILTIN_MODELS: dict[str, ModelInfo] = {
+# Legacy metadata is used only to preserve already downloaded 0.9.30 models.
+_LEGACY_MODELS: dict[str, ModelInfo] = {
     "qwen3-asr-0.6b-q4k": ModelInfo(
         id="qwen3-asr-0.6b-q4k",
         title="Qwen3-ASR 0.6B Q4_K",
@@ -72,16 +73,23 @@ BUILTIN_MODELS: dict[str, ModelInfo] = {
 
 def _load_registry() -> dict:
     ensure_dirs()
-    if not MODEL_REGISTRY_FILE.exists():
-        return {"custom": {}, "overrides": {}}
-    try:
+    raw = {"custom": {}, "overrides": {}}
+    if MODEL_REGISTRY_FILE.exists():
         raw = json.loads(MODEL_REGISTRY_FILE.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {"custom": {}, "overrides": {}}
-    if not isinstance(raw, dict):
-        return {"custom": {}, "overrides": {}}
+        if not isinstance(raw, dict):
+            raise ValueError("Invalid model registry")
     raw.setdefault("custom", {})
     raw.setdefault("overrides", {})
+    if not raw.get("legacy_catalog_migrated"):
+        for mid, meta in _LEGACY_MODELS.items():
+            path = MODELS_DIR / meta.filename
+            if mid in raw["custom"] or not path.is_file() or path.stat().st_size <= 1024 * 1024:
+                continue
+            rec = asdict(meta)
+            rec.update(raw["overrides"].get(mid, {}))
+            raw["custom"][mid] = rec
+        raw["legacy_catalog_migrated"] = True
+        _save_registry(raw)
     return raw
 
 
@@ -148,14 +156,6 @@ def _custom_info(model_id: str, rec: dict) -> ModelInfo:
 def all_models() -> dict[str, ModelInfo]:
     raw = _load_registry()
     out: dict[str, ModelInfo] = {}
-    overrides = raw.get("overrides", {})
-    for mid, base in BUILTIN_MODELS.items():
-        ov = overrides.get(mid, {}) if isinstance(overrides, dict) else {}
-        out[mid] = replace(
-            base,
-            backend=str(ov.get("backend") or base.backend),
-            extra_args=str(ov.get("extra_args") or base.extra_args),
-        )
     custom = raw.get("custom", {})
     if isinstance(custom, dict):
         for mid, rec in custom.items():
@@ -378,11 +378,6 @@ def set_advanced(model_id: str, *, backend: str, extra_args: str) -> ModelInfo:
     if model_id in raw.get("custom", {}):
         raw["custom"][model_id]["backend"] = backend
         raw["custom"][model_id]["extra_args"] = extra_args
-    elif model_id in BUILTIN_MODELS:
-        raw.setdefault("overrides", {})[model_id] = {
-            "backend": backend,
-            "extra_args": extra_args,
-        }
     else:
         raise ValueError(f"Unknown model: {model_id}")
     _save_registry(raw)

@@ -10,6 +10,9 @@ from .runtime import binary
 
 def main() -> int:
     cfg = Config.load()
+    if not cfg.model:
+        print("No model selected. Configure Voice Input first.", flush=True)
+        return 0
     meta = model_info(cfg.model)
     model = path_for(cfg.model)
     if not model_installed(cfg.model):

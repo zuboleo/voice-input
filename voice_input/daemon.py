@@ -13,7 +13,7 @@ from evdev import InputDevice, ecodes, list_devices
 from .config import Config
 from .paths import AUDIO_DIR
 from .state import write_state
-from .models import info as model_info
+from .models import info as model_info, installed as model_installed
 from .runtime import lid_binary
 
 RATE = 16000
@@ -417,5 +417,8 @@ class VoiceDaemon:
             time.sleep(1)
 
 def main() -> int:
+    if not model_installed(Config.load().model):
+        print("No installed model selected. Configure Voice Input first.", flush=True)
+        return 0
     VoiceDaemon().run()
     return 0

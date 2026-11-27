@@ -94,7 +94,10 @@ class Tray:
         if self._service_active:
             services.stop()
         else:
-            services.start()
+            try:
+                services.start()
+            except RuntimeError:
+                subprocess.Popen(["voice-input-gui"])
         self._last_service_check = 0.0
         self.tick()
 

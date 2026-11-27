@@ -7,7 +7,7 @@ from .paths import CONFIG_FILE, ensure_dirs
 @dataclass
 class Config:
     backend: str = "cpu"
-    model: str = "qwen3-asr-1.7b-q4k"
+    model: str = ""
     threads: int = 12
     cpu_acceleration: str = "native"
     language: str = "ru-en"
@@ -42,6 +42,11 @@ class Config:
         # Russian speech with occasional English technical words.
         if cfg.language == "auto":
             cfg.language = "ru-en"
+        if cfg.model:
+            from .models import all_models
+            if cfg.model not in all_models():
+                cfg.model = ""
+                cfg.save()
         return cfg
 
     def save(self) -> None:

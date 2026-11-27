@@ -17,4 +17,4 @@ sudo install -m644 "$HERE"/data/metainfo/*.xml /usr/share/metainfo/
 /usr/bin/voice-inputctl runtime ensure-lid >/dev/null 2>&1 || true
 systemctl --user daemon-reload
 systemctl --user enable --now voice-input-tray.service >/dev/null 2>&1 || true
-echo "Installed. Next: /usr/bin/voice-input setup --backend cpu --model qwen3-asr-1.7b-q4k"
+echo "Installed. Next: /usr/bin/voice-input setup --backend cpu"
