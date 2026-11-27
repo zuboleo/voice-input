@@ -1,9 +1,9 @@
 Name:           voice-input
-Version:        0.9.30
+Version:        0.9.31
 Release:        1%{?dist}
 Summary:        Local push-to-talk speech input for GNOME
 License:        MIT
-URL:            https://example.invalid/voice-input
+URL:            https://github.com/zuboleo/voice-input
 Source0:        %{name}-%{version}.tar.gz
 BuildArch:      noarch
 
@@ -86,6 +86,11 @@ install -pm0644 data/metainfo/*.xml %{buildroot}%{_datadir}/metainfo/
 %{_datadir}/metainfo/io.github.voiceinput.VoiceInput.metainfo.xml
 
 %changelog
+* Fri Nov 27 2026 Voice Input contributors - 0.9.31-1
+- Remove the default ASR model and built-in download catalog; preserve installed legacy models.
+- Require explicit model registration and download.
+- Build Fedora RPMs in GitHub Actions and publish on version tags.
+
 * Fri Oct 30 2026 Voice Input contributors <noreply@example.invalid> - 0.9.30-1
 - Add editable Whisper technical vocabulary in GUI and request prompt.
 - Add optional experimental punctuation retry and configurable beam search.

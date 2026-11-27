@@ -11,10 +11,6 @@ sudo install -m644 "$HERE"/data/icons/hicolor/scalable/apps/*.svg /usr/share/ico
 sudo install -m644 "$HERE"/data/icons/hicolor/scalable/status/*.svg /usr/share/icons/hicolor/scalable/status/
 sudo install -m644 "$HERE"/data/metainfo/*.xml /usr/share/metainfo/
 /usr/bin/voice-inputctl migrate-legacy
-# Build the tiny text-language helper in the existing active runtime tree.
-# This does not rebuild the ASR backend; failures are non-fatal and the daemon
-# simply skips the RU+EN output guard if unavailable.
-/usr/bin/voice-inputctl runtime ensure-lid >/dev/null 2>&1 || true
 systemctl --user daemon-reload
 systemctl --user enable --now voice-input-tray.service >/dev/null 2>&1 || true
 echo "Installed. Next: /usr/bin/voice-input setup --backend cpu"

@@ -219,7 +219,11 @@ def cmd_model(args):
             model_install(args.model_id)
         cfg.model = args.model_id
         cfg.save()
-        services.restart()
+        if services.ready():
+            services.enable_start()
+        else:
+            services.stop()
+            print("Selected model saved. Build the selected runtime before starting Voice Input.")
         print(f"Active model: {args.model_id}")
     elif args.action == "remove":
         model_info(args.model_id)

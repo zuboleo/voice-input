@@ -10,7 +10,9 @@
   </description>
   <launchable type="desktop-id">io.github.voiceinput.VoiceInput.desktop</launchable>
   <provides><binary>voice-input-gui</binary></provides>
+  <url type="homepage">https://github.com/zuboleo/voice-input</url>
   <releases>
+    <release version="0.9.31" date="2026-11-27"/>
     <release version="0.9.30" date="2026-10-30"/>
     <release version="0.9.7" date="2026-10-09"/>
     <release version="0.9.4" date="2026-10-09"/><release version="0.9.3" date="2026-10-09"/><release version="0.9.1" date="2026-10-09"/></releases>

@@ -21,10 +21,6 @@ fi
 # ~/.local/bin/voice-input symlink and ~/.config/systemd/user units that would
 # otherwise shadow the packaged CLI/services.
 /usr/bin/voice-inputctl migrate-legacy
-# Build the tiny text-language helper in the existing active runtime tree.
-# This does not rebuild the ASR backend; failures are non-fatal and the daemon
-# simply skips the RU+EN output guard if unavailable.
-/usr/bin/voice-inputctl runtime ensure-lid >/dev/null 2>&1 || true
 
 # Voice Input uses AppIndicator/KStatusNotifier for its live GNOME panel state.
 # Fedora ships the extension; enable it for the current user when possible.

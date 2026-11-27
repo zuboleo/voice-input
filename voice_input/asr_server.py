@@ -16,7 +16,8 @@ def main() -> int:
     meta = model_info(cfg.model)
     model = path_for(cfg.model)
     if not model_installed(cfg.model):
-        raise SystemExit(f"Model is not installed: {cfg.model}. Run: voice-input model install {cfg.model}")
+        print(f"Model is not installed: {cfg.model}. Run: voice-input model install {cfg.model}", flush=True)
+        return 0
     exe = binary(cfg.backend)
     if not exe:
         raise SystemExit(f"Runtime is not installed for {cfg.backend}. Run: voice-input runtime install {cfg.backend}")
