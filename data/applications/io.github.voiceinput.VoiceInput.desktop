@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Voice Input
+Comment=Local speech-to-text for GNOME
+Exec=voice-input-gui
+Icon=io.github.voiceinput.VoiceInput
+Terminal=false
+Categories=Utility;AudioVideo;
+Keywords=voice;speech;dictation;ASR;Qwen;
+StartupNotify=true

@@ -1,0 +1,12 @@
+[Unit]
+Description=Voice Input local ASR server
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/voice-input-asr-server
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

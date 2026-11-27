@@ -1,0 +1,14 @@
+[Unit]
+Description=Voice Input push-to-talk daemon
+After=graphical-session.target voice-input-ydotool.service voice-input-asr.service
+Wants=voice-input-ydotool.service voice-input-asr.service
+
+[Service]
+Type=simple
+Environment=YDOTOOL_SOCKET=%t/voice-input-ydotool.sock
+ExecStart=/usr/bin/voice-input-daemon
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

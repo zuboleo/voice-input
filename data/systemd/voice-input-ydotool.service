@@ -1,0 +1,11 @@
+[Unit]
+Description=ydotool daemon for Voice Input
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ydotoold --socket-path=%t/voice-input-ydotool.sock --socket-perm=0600
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.voiceinput.VoiceInput</id>
+  <name>Voice Input</name>
+  <summary>Local push-to-talk speech input for GNOME</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>Voice Input records while a configurable push-to-talk key is held, transcribes locally through CrispASR, and pastes the result into the active application.</p>
+  </description>
+  <launchable type="desktop-id">io.github.voiceinput.VoiceInput.desktop</launchable>
+  <provides><binary>voice-input-gui</binary></provides>
+  <releases>
+    <release version="0.9.30" date="2026-10-30"/>
+    <release version="0.9.7" date="2026-10-09"/>
+    <release version="0.9.4" date="2026-10-09"/><release version="0.9.3" date="2026-10-09"/><release version="0.9.1" date="2026-10-09"/></releases>
+</component>
