@@ -1,7 +1,7 @@
 Name:           voice-input
 # Version comes from voice_input/__init__.py via build-rpm.sh --define "_version ...".
 Version:        %{_version}
-Release:        2%{?dist}
+Release:        1%{?dist}
 Summary:        Local push-to-talk speech input for GNOME
 License:        MIT
 URL:            https://github.com/zuboleo/voice-input
@@ -80,6 +80,14 @@ systemctl --user daemon-reload || true
 %doc README.md
 
 %changelog
+* Sun Dec 27 2026 Voice Input contributors - 0.9.32-1
+- Harden the daemon state machine: single lock for capture transitions, serialized transcription/paste queue, short press resets to idle.
+- Resilient config and model registry: corrupt files move to .bak, full TOML escaping, unique temp files, registry lock for concurrent updates.
+- Unknown hotkey exits cleanly instead of restarting in a loop; ASR server never loops on a missing runtime.
+- GUI: runtime check cached off the GTK thread, single registry read per refresh, guarded model callbacks, switch rollback when busy.
+- CLI: config set validates keys, booleans and thread bounds; tray surfaces launch errors.
+- Packaging: version only from the Python package, %posttrans daemon-reload, icon cache and reinstall on same-version upgrades.
+
 * Sun Dec 27 2026 Voice Input contributors - 0.9.31-2
 - Resilient config/model registry: corrupt files are backed up instead of aborting startup.
 - Daemon state machine: a failed notify or capture no longer kills the watch loop; orphan WAVs and a stuck "processing" state are cleaned at start.
