@@ -46,6 +46,9 @@ def stop():
         run_systemctl("stop", s, check=False)
 
 
+quit_all = stop
+
+
 def start_tray():
     run_systemctl("start", TRAY_SERVICE, check=False)
 
@@ -56,11 +59,6 @@ def restart_tray():
 
 def stop_tray():
     run_systemctl("stop", TRAY_SERVICE, check=False)
-
-
-def quit_all():
-    for s in reversed(CORE_SERVICES):
-        run_systemctl("stop", s, check=False)
 
 
 def restart():

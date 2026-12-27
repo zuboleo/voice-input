@@ -13,14 +13,19 @@ def main() -> int:
     if not cfg.model:
         print("No model selected. Configure Voice Input first.", flush=True)
         return 0
-    meta = model_info(cfg.model)
+    try:
+        meta = model_info(cfg.model)
+    except ValueError:
+        print(f"Unknown model: {cfg.model}. Run: voice-input model use <id>", flush=True)
+        return 0
     model = path_for(cfg.model)
     if not model_installed(cfg.model):
         print(f"Model is not installed: {cfg.model}. Run: voice-input model install {cfg.model}", flush=True)
         return 0
     exe = binary(cfg.backend)
     if not exe:
-        raise SystemExit(f"Runtime is not installed for {cfg.backend}. Run: voice-input runtime install {cfg.backend}")
+        print(f"Runtime is not installed for {cfg.backend}. Run: voice-input runtime install {cfg.backend}", flush=True)
+        return 0
 
     model_backend = meta.backend or "auto"
     cmd = [str(exe)]
@@ -49,5 +54,8 @@ def main() -> int:
         cmd += shlex.split(meta.extra_args)
 
     print("ASR server:", " ".join(shlex.quote(x) for x in cmd), flush=True)
-    os.execv(str(exe), cmd)
-    return 0
+    try:
+        os.execv(str(exe), cmd)
+    except OSError as e:
+        print(f"ASR server failed to start: {e}", flush=True)
+        return 0

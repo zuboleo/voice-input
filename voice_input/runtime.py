@@ -301,7 +301,8 @@ def install(backend: str, jobs: int | None = None, rebuild: bool = False) -> Pat
         nvcc = shutil.which("nvcc")
         if not nvcc:
             raise RuntimeError("CUDA compiler nvcc was not found in PATH. Install/activate the CUDA Toolkit first.")
-        gpu_name, cuda_arch = _cuda_compute_capability()
+        # gpu_name/cuda_arch were already resolved once in the cmake-args
+        # branch above; reuse them instead of probing nvidia-smi again.
         host_cxx, host_note = _cuda_host_compiler(nvcc)
         if host_cxx is None:
             raise RuntimeError(host_note or "No NVCC-compatible host C++ compiler was found")
@@ -324,7 +325,15 @@ def install(backend: str, jobs: int | None = None, rebuild: bool = False) -> Pat
     _run(["cmake", "--build", b, "-j", str(jobs or (os.cpu_count() or 8)), "--target", "crispasr-cli"], log_path=build_log, env=cmake_env)
     # Build the standalone text language detector too. It is tiny and lets the
     # mixed RU+EN mode reject accidental Swedish/German/etc. transcripts.
-    _run(["cmake", "--build", b, "-j", str(jobs or (os.cpu_count() or 8)), "--target", "crispasr-lid"], log_path=build_log, env=cmake_env)
+    # Best-effort: if this target fails, the main runtime is still valid and
+    # the daemon simply runs without the LID guard (lid_binary() -> None).
+    try:
+        _run(["cmake", "--build", b, "-j", str(jobs or (os.cpu_count() or 8)), "--target", "crispasr-lid"], log_path=build_log, env=cmake_env)
+    except RuntimeError as e:
+        warning = f"crispasr-lid build failed: {e}"
+        print(f"Warning: {warning}; RU+EN language guard will be disabled", flush=True)
+        with build_log.open("a", encoding="utf-8") as f:
+            f.write(f"warning: {warning}\n")
     p = binary(backend)
     if not p:
         raise RuntimeError(f"CrispASR built but executable was not found in {b}")
