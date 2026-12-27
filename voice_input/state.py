@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import time
 from pathlib import Path
 
@@ -44,12 +45,17 @@ def write_state(
         "last_error": last_error,
         "last_error_at": last_error_at,
     }
-    tmp = STATE_FILE.with_suffix(".json.tmp")
+    fd, tmp_name = tempfile.mkstemp(prefix=STATE_FILE.name + ".", suffix=".json.tmp", dir=str(STATE_DIR))
+    tmp = Path(tmp_name)
     try:
-        tmp.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
         os.replace(tmp, STATE_FILE)
     except OSError:
-        pass
+        tmp.unlink(missing_ok=True)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def read_state() -> dict:

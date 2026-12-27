@@ -6,14 +6,25 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
+import threading
 import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from . import __version__
 from .paths import CONFIG_HOME, MODELS_DIR, CRISP_SRC, DATA_HOME, ensure_dirs
 
 MODEL_REGISTRY_FILE = CONFIG_HOME / "models.json"
+
+# Serializes read-modify-write of the registry so concurrent registrations
+# cannot lose each other's updates.
+_REGISTRY_LOCK = threading.Lock()
+
+# A model file must be strictly larger than this to count as installed;
+# the legacy catalog migration uses the same threshold.
+MIN_MODEL_BYTES = 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -75,7 +86,17 @@ def _load_registry() -> dict:
     ensure_dirs()
     raw = {"custom": {}, "overrides": {}}
     if MODEL_REGISTRY_FILE.exists():
-        raw = json.loads(MODEL_REGISTRY_FILE.read_text(encoding="utf-8"))
+        try:
+            raw = json.loads(MODEL_REGISTRY_FILE.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            bak = MODEL_REGISTRY_FILE.with_name(MODEL_REGISTRY_FILE.name + ".bak")
+            os.replace(MODEL_REGISTRY_FILE, bak)
+            print(
+                f"Corrupted model registry {MODEL_REGISTRY_FILE} ({exc}); "
+                f"moved to {bak}, starting with an empty registry",
+                flush=True,
+            )
+            raw = {"custom": {}, "overrides": {}}
         if not isinstance(raw, dict):
             raise ValueError("Invalid model registry")
     raw.setdefault("custom", {})
@@ -83,7 +104,7 @@ def _load_registry() -> dict:
     if not raw.get("legacy_catalog_migrated"):
         for mid, meta in _LEGACY_MODELS.items():
             path = MODELS_DIR / meta.filename
-            if mid in raw["custom"] or not path.is_file() or path.stat().st_size <= 1024 * 1024:
+            if mid in raw["custom"] or not path.is_file() or path.stat().st_size <= MIN_MODEL_BYTES:
                 continue
             rec = asdict(meta)
             rec.update(raw["overrides"].get(mid, {}))
@@ -95,9 +116,19 @@ def _load_registry() -> dict:
 
 def _save_registry(raw: dict) -> None:
     ensure_dirs()
-    tmp = MODEL_REGISTRY_FILE.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, MODEL_REGISTRY_FILE)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=MODEL_REGISTRY_FILE.name + ".",
+        suffix=".json.tmp",
+        dir=str(MODEL_REGISTRY_FILE.parent),
+    )
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(raw, ensure_ascii=False, indent=2) + "\n")
+        os.replace(tmp, MODEL_REGISTRY_FILE)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 
@@ -117,12 +148,6 @@ def infer_backend(name: str, source: str = "", requested: str = "auto") -> str:
     text = f"{name} {source}".lower()
     if "nemotron" in text:
         return "nemotron"
-    if "parakeet" in text:
-        # Do not force the transducer backend from the filename alone.
-        # Several public GGUFs named "parakeet-tdt-*" are actually pure
-        # FastConformer CTC models. CrispASR can distinguish these from the
-        # GGUF metadata, while --backend parakeet makes those files fail to load.
-        return "auto"
     if "moss-transcribe-diarize" in text or "moss_transcribe_diarize" in text:
         return "moss-diarize"
     if "qwen3-asr" in text or "qwen3_asr" in text:
@@ -130,6 +155,14 @@ def infer_backend(name: str, source: str = "", requested: str = "auto") -> str:
     if "whisper" in text:
         return "whisper"
     return "auto"
+
+
+def is_whisper_model(m: ModelInfo) -> bool:
+    """True for whisper-backend models, including legacy large-v3-turbo names."""
+    if m.backend.lower() == "whisper":
+        return True
+    low = m.filename.lower()
+    return "whisper" in low or "large-v3-turbo" in low
 
 def _custom_info(model_id: str, rec: dict) -> ModelInfo:
     return ModelInfo(
@@ -183,7 +216,7 @@ def installed(model_id: str) -> bool:
         p = path_for(model_id)
     except ValueError:
         return False
-    return p.is_file() and p.stat().st_size > 1024 * 1024
+    return p.is_file() and p.stat().st_size > MIN_MODEL_BYTES
 
 
 def _sha256(path: Path) -> str:
@@ -194,17 +227,19 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def _format_size(n: int) -> str:
+def format_size(n: int) -> str:
     if n <= 0:
         return "unknown size"
     if n >= 1_000_000_000:
         return f"~{n / 1_000_000_000:.2f} GB"
-    return f"~{n / 1_000_000:.0f} MB"
+    if n >= 1_000_000:
+        return f"~{n / 1_000_000:.0f} MB"
+    return f"~{n / 1_000:.0f} KB"
 
 
 def _probe_size(url: str) -> int:
     try:
-        req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "voice-input/0.9.7"})
+        req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": f"voice-input/{__version__}"})
         with urllib.request.urlopen(req, timeout=15) as resp:
             for name in ("x-linked-size", "content-length"):
                 value = resp.headers.get(name)
@@ -227,7 +262,7 @@ def _hf_repo_parts(url: str) -> tuple[str, str] | None:
 
 def discover_hf_files(owner: str, repo: str) -> list[str]:
     api = f"https://huggingface.co/api/models/{urllib.parse.quote(owner)}/{urllib.parse.quote(repo)}"
-    req = urllib.request.Request(api, headers={"User-Agent": "voice-input/0.9.7"})
+    req = urllib.request.Request(api, headers={"User-Agent": f"voice-input/{__version__}"})
     with urllib.request.urlopen(req, timeout=20) as resp:
         data = json.load(resp)
     siblings = data.get("siblings") or []
@@ -330,9 +365,10 @@ def _register_moss_hf(source_url: str, *, title: str = "") -> ModelInfo:
         "installer": "moss-hf",
         "quant": "q8_0",
     }
-    raw = _load_registry()
-    raw["custom"][model_id] = rec
-    _save_registry(raw)
+    with _REGISTRY_LOCK:
+        raw = _load_registry()
+        raw["custom"][model_id] = rec
+        _save_registry(raw)
     return _custom_info(model_id, rec)
 
 
@@ -358,38 +394,41 @@ def register_custom(
         "title": display_title,
         "filename": filename,
         "url": direct_url,
-        "approx_size": _format_size(size),
+        "approx_size": format_size(size),
         "size_bytes": size,
         "sha256": sha256.strip().lower() or None,
         "backend": infer_backend(remote_name, source, backend),
         "extra_args": extra_args.strip(),
         "source": source,
     }
-    raw = _load_registry()
-    raw["custom"][model_id] = rec
-    _save_registry(raw)
+    with _REGISTRY_LOCK:
+        raw = _load_registry()
+        raw["custom"][model_id] = rec
+        _save_registry(raw)
     return _custom_info(model_id, rec)
 
 
 def set_advanced(model_id: str, *, backend: str, extra_args: str) -> ModelInfo:
     backend = backend.strip() or "auto"
     extra_args = extra_args.strip()
-    raw = _load_registry()
-    if model_id in raw.get("custom", {}):
-        raw["custom"][model_id]["backend"] = backend
-        raw["custom"][model_id]["extra_args"] = extra_args
-    else:
-        raise ValueError(f"Unknown model: {model_id}")
-    _save_registry(raw)
+    with _REGISTRY_LOCK:
+        raw = _load_registry()
+        if model_id in raw.get("custom", {}):
+            raw["custom"][model_id]["backend"] = backend
+            raw["custom"][model_id]["extra_args"] = extra_args
+        else:
+            raise ValueError(f"Unknown model: {model_id}")
+        _save_registry(raw)
     return info(model_id)
 
 
 def unregister_custom(model_id: str) -> None:
-    raw = _load_registry()
-    if model_id not in raw.get("custom", {}):
-        raise ValueError("Only custom models can be unregistered")
-    raw["custom"].pop(model_id, None)
-    _save_registry(raw)
+    with _REGISTRY_LOCK:
+        raw = _load_registry()
+        if model_id not in raw.get("custom", {}):
+            raise ValueError("Only custom models can be unregistered")
+        raw["custom"].pop(model_id, None)
+        _save_registry(raw)
 
 
 def _run_checked(cmd: list[str | Path], *, cwd: Path | None = None, env: dict | None = None) -> None:
@@ -530,7 +569,11 @@ def install(model_id: str) -> Path:
 
 def remove(model_id: str) -> None:
     p = path_for(model_id)
+    existed = p.is_file() or p.is_symlink()
     p.unlink(missing_ok=True)
     part = p.with_suffix(p.suffix + ".part")
     part.unlink(missing_ok=True)
-    print(f"Removed: {p}")
+    if existed:
+        print(f"Removed: {p}")
+    else:
+        print(f"Nothing to remove: {p} was not present")

@@ -1,6 +1,7 @@
 Name:           voice-input
-Version:        0.9.31
-Release:        1%{?dist}
+# Version comes from voice_input/__init__.py via build-rpm.sh --define "_version ...".
+Version:        %{_version}
+Release:        2%{?dist}
 Summary:        Local push-to-talk speech input for GNOME
 License:        MIT
 URL:            https://github.com/zuboleo/voice-input
@@ -53,7 +54,10 @@ install -pm0755 voice-input-asr-server %{buildroot}%{_bindir}/voice-input-asr-se
 install -pm0755 voice-input-tray %{buildroot}%{_bindir}/voice-input-tray
 
 install -d %{buildroot}/usr/lib/systemd/user
-install -pm0644 data/systemd/*.service %{buildroot}/usr/lib/systemd/user/
+while IFS= read -r unit; do
+  case "$unit" in ''|'#'*) continue ;; esac
+  install -pm0644 "data/systemd/$unit" "%{buildroot}/usr/lib/systemd/user/"
+done < data/systemd/units.list
 
 install -d %{buildroot}%{_datadir}/applications
 install -pm0644 data/applications/*.desktop %{buildroot}%{_datadir}/applications/
@@ -66,26 +70,22 @@ install -pm0644 data/icons/hicolor/scalable/status/*.svg %{buildroot}%{_datadir}
 install -d %{buildroot}%{_datadir}/metainfo
 install -pm0644 data/metainfo/*.xml %{buildroot}%{_datadir}/metainfo/
 
-%files
+%posttrans
+# Reload user units so newly installed/updated service files take effect
+# without requiring a re-login. Never fail the transaction over this.
+systemctl --user daemon-reload || true
+
+%files -f packaging/files.manifest
 %license LICENSE
 %doc README.md
-/usr/lib/voice-input/
-%{_bindir}/voice-input
-%{_bindir}/voice-inputctl
-%{_bindir}/voice-input-gui
-%{_bindir}/voice-input-daemon
-%{_bindir}/voice-input-asr-server
-%{_bindir}/voice-input-tray
-/usr/lib/systemd/user/voice-input.service
-/usr/lib/systemd/user/voice-input-asr.service
-/usr/lib/systemd/user/voice-input-ydotool.service
-/usr/lib/systemd/user/voice-input-tray.service
-%{_datadir}/applications/io.github.voiceinput.VoiceInput.desktop
-%{_datadir}/icons/hicolor/scalable/apps/io.github.voiceinput.VoiceInput.svg
-%{_datadir}/icons/hicolor/scalable/status/io.github.voiceinput.VoiceInput*-symbolic.svg
-%{_datadir}/metainfo/io.github.voiceinput.VoiceInput.metainfo.xml
 
 %changelog
+* Sun Dec 27 2026 Voice Input contributors - 0.9.31-2
+- Resilient config/model registry: corrupt files are backed up instead of aborting startup.
+- Daemon state machine: a failed notify or capture no longer kills the watch loop; orphan WAVs and a stuck "processing" state are cleaned at start.
+- GUI/CLI: runtime detection moved off the GTK thread, one registry read per refresh, safer model callbacks and switch rollback; stricter config/model validation in the CLI.
+- Packaging: version read from voice_input/__init__.py, %posttrans daemon-reload, tray enable errors surfaced in install-dev.sh, dnf reinstall on same-version rebuild.
+
 * Fri Nov 27 2026 Voice Input contributors - 0.9.31-1
 - Remove the default ASR model and built-in download catalog; preserve installed legacy models.
 - Require explicit model registration and download.

@@ -12,9 +12,9 @@ from gi.repository import Gtk, GLib, AyatanaAppIndicator3
 
 from .state import read_state
 from .config import Config
+from .paths import APP_ID
 from . import services
 
-APP_ID = "io.github.voiceinput.VoiceInput"
 ICONS = {
     "idle": f"{APP_ID}-symbolic",
     "recording": f"{APP_ID}-recording-symbolic",
@@ -50,7 +50,7 @@ class Tray:
         self.menu.append(Gtk.SeparatorMenuItem())
 
         open_item = Gtk.MenuItem(label="Open Voice Input")
-        open_item.connect("activate", lambda *_: subprocess.Popen(["voice-input-gui"]))
+        open_item.connect("activate", self.open_gui)
         self.menu.append(open_item)
 
         self.toggle_item = Gtk.MenuItem(label="Stop voice input")
@@ -70,9 +70,27 @@ class Tray:
 
         self._frame = False
         self._last_service_check = 0.0
-        self._service_active = True
+        # Unknown until the first tick confirms it; guessing "active" made the
+        # first menu click stop an already-stopped service.
+        self._service_active = False
         self._tray_visible = initial_visible
+        self._status_message: str | None = None
+        self._status_message_until = 0.0
         GLib.timeout_add(250, self.tick)
+
+    def _show_status_message(self, text: str, seconds: float = 5.0):
+        """Show a transient message in the indicator status row."""
+        self._status_message = text
+        self._status_message_until = time.monotonic() + seconds
+        self.status_item.set_label(text)
+
+    def open_gui(self, *_):
+        try:
+            subprocess.Popen(["voice-input-gui"])
+        except FileNotFoundError:
+            self._show_status_message("Cannot open Voice Input: voice-input-gui not found")
+        except OSError as exc:
+            self._show_status_message(f"Cannot open Voice Input: {exc}")
 
     def hide_panel_icon(self, *_):
         cfg = Config.load()
@@ -97,7 +115,7 @@ class Tray:
             try:
                 services.start()
             except RuntimeError:
-                subprocess.Popen(["voice-input-gui"])
+                self.open_gui()
         self._last_service_check = 0.0
         self.tick()
 
@@ -137,6 +155,13 @@ class Tray:
                 icon = ICONS["idle"]
                 label = "Voice Input: ready"
         self.indicator.set_icon_full(icon, label)
+        if self._status_message is not None:
+            if time.monotonic() < self._status_message_until:
+                # Keep the transient error visible instead of being overwritten
+                # by the next tick.
+                self.status_item.set_label(self._status_message)
+                return True
+            self._status_message = None
         self.status_item.set_label(label)
         return True
 

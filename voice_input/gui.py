@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import gi
@@ -17,11 +18,14 @@ from gi.repository import Adw, Gtk, GLib, Gio, Gdk
 from . import __version__
 from .config import Config
 from .key_capture import capture_key
-from .models import all_models, info as model_info, installed as model_installed, path_for, register_custom, discover_hf_files, _hf_repo_parts
+from .models import all_models, info as model_info, path_for, register_custom, discover_hf_files, _hf_repo_parts, format_size, is_whisper_model, MIN_MODEL_BYTES
 from .runtime import installed as runtime_installed, cpu_acceleration_installed
+from .paths import MODELS_DIR, APP_ID
 from . import services
 
-APP_ID = "io.github.voiceinput.VoiceInput"
+# runtime_installed() spawns subprocesses (up to ~12 s on CUDA), so its result
+# is cached per backend and refreshed off the GTK thread.
+RUNTIME_CHECK_TTL = 30.0
 
 
 def cli_cmd(*args: str) -> list[str]:
@@ -72,14 +76,6 @@ def key_label(key: str) -> str:
             return raw
         return raw.title()
     return key
-
-
-def bytes_label(n: int) -> str:
-    if n >= 1_000_000_000:
-        return f"{n / 1_000_000_000:.2f} GB"
-    if n >= 1_000_000:
-        return f"{n / 1_000_000:.0f} MB"
-    return f"{n / 1_000:.0f} KB"
 
 
 def _string_item_text(item) -> str:
@@ -390,6 +386,13 @@ class Window(Adw.ApplicationWindow):
         self.available_model_ids: list[str] = []
         self.pending_hotkey = Config.load().hotkey
         self._hotkey_dirty = False
+        # runtime_installed() cache: backend -> (monotonic stamp, result).
+        self._runtime_cache: dict[str, tuple[float, bool]] = {}
+        self._runtime_checking: set[str] = set()
+        # Last registry snapshot from reload_model_stores, so selection
+        # callbacks and refresh do not re-read models.json per model.
+        self._registry_models: dict = {}
+        self._registry_sizes: dict[str, int] = {}
 
         self.toast_overlay = Adw.ToastOverlay()
         self.split = Adw.NavigationSplitView()
@@ -606,18 +609,28 @@ class Window(Adw.ApplicationWindow):
 
     # ---------- model stores ----------
     def reload_model_stores(self, select_installed: str | None = None, select_available: str | None = None):
+        # One registry read for the whole refresh. The installed/available split
+        # and the displayed sizes come from this same dict plus one os.stat per
+        # model file, instead of model_installed()/path_for() re-reading
+        # models.json for every model (N+1). The threshold is the shared
+        # models.MIN_MODEL_BYTES constant used by models.installed().
         models = all_models()
-        self.installed_model_ids = [mid for mid in models if model_installed(mid)]
-        self.available_model_ids = [mid for mid in models if not model_installed(mid)]
+        sizes: dict[str, int] = {}
+        for mid, m in models.items():
+            try:
+                sizes[mid] = (MODELS_DIR / m.filename).stat().st_size
+            except OSError:
+                sizes[mid] = 0
+        self._registry_models = models
+        self._registry_sizes = sizes
+        self.installed_model_ids = [mid for mid, size in sizes.items() if size > MIN_MODEL_BYTES]
+        self.available_model_ids = [mid for mid, size in sizes.items() if size <= MIN_MODEL_BYTES]
         cfg = Config.load()
 
         installed_labels = []
         for mid in self.installed_model_ids:
             m = models[mid]
-            try:
-                size = bytes_label(path_for(mid).stat().st_size)
-            except OSError:
-                size = m.approx_size
+            size = format_size(sizes[mid]) if sizes[mid] else m.approx_size
             quant = quant_label(m.filename)
             details = " · ".join(x for x in (quant if quant != "Model" else "", size, m.backend) if x)
             installed_labels.append(f"{friendly_model_title(m.title, m.filename)}\n{details}")
@@ -670,6 +683,41 @@ class Window(Adw.ApplicationWindow):
         if not value:
             self.on_installed_model_selection(); self.on_available_model_selection(); self.on_backend_selection()
 
+    # ---------- runtime cache ----------
+    def _runtime_value(self, backend: str) -> bool | None:
+        """Cached runtime_installed(backend); None when unknown or stale."""
+        entry = self._runtime_cache.get(backend)
+        if entry is None:
+            return None
+        stamp, value = entry
+        if time.monotonic() - stamp > RUNTIME_CHECK_TTL:
+            return None
+        return value
+
+    def _check_runtime_backend(self, backend: str) -> None:
+        """Check runtime_installed(backend) off the GTK thread.
+
+        The CUDA probe spawns subprocesses and can take ~12 s, so it must not
+        run on the UI thread. Results land in the cache and the labels are
+        refreshed through GLib.idle_add.
+        """
+        if backend in self._runtime_checking:
+            return
+        self._runtime_checking.add(backend)
+        def worker():
+            try:
+                value = runtime_installed(backend)
+            except Exception:
+                value = False
+            def done():
+                self._runtime_checking.discard(backend)
+                self._runtime_cache[backend] = (time.monotonic(), value)
+                self.on_backend_selection()
+                self.refresh()
+                return False
+            GLib.idle_add(done)
+        threading.Thread(target=worker, daemon=True).start()
+
     def refresh(self):
         self._refreshing = True
         cfg = Config.load()
@@ -697,10 +745,18 @@ class Window(Adw.ApplicationWindow):
         self.service_row.set_active(active)
         tray_active = services.active(services.TRAY_SERVICE)
         self.tray_row.set_active(bool(cfg.tray_visible and tray_active))
-        model_ok = model_installed(cfg.model); runtime_ok = runtime_installed(cfg.backend)
-        try: model_title = model_info(cfg.model).title
-        except ValueError: model_title = cfg.model
-        if model_ok and runtime_ok:
+        # Model state comes from the registry snapshot reload_model_stores just
+        # took; the runtime probe is cached and refreshed in the background so
+        # a CUDA check cannot freeze the UI.
+        model = self._registry_models.get(cfg.model) if cfg.model else None
+        model_ok = model is not None and self._registry_sizes.get(cfg.model, 0) > MIN_MODEL_BYTES
+        runtime_ok = self._runtime_value(cfg.backend)
+        if runtime_ok is None:
+            self._check_runtime_backend(cfg.backend)
+        model_title = model.title if model else cfg.model
+        if runtime_ok is None:
+            state = "Checking runtime…"
+        elif model_ok and runtime_ok:
             state = f"{'Running' if active else 'Stopped'} · {cfg.backend.upper()} · {model_title}"
         elif not cfg.model:
             state = "Not ready · Add, install and select a model in Recognition"
@@ -708,11 +764,12 @@ class Window(Adw.ApplicationWindow):
             state = f"Not ready · {model_title} is not downloaded"
         else:
             state = f"Not ready · {cfg.backend.upper()} runtime is not built"
-        self.service_row.set_sensitive(active or (model_ok and runtime_ok))
+        self.service_row.set_sensitive(bool(active or (model_ok and runtime_ok)))
         self.current_state_row.set_subtitle(state)
-        self.backend_state_row.set_subtitle("Runtime ready · active" if runtime_ok else "Runtime not built")
         self._refreshing = False
-        self.on_installed_model_selection(); self.on_available_model_selection(); self.on_backend_selection()
+        # The selection callbacks already ran inside reload_model_stores; only
+        # the backend row (which owns backend_state_row) needs a refresh here.
+        self.on_backend_selection()
         return False
 
     # ---------- navigation ----------
@@ -726,11 +783,18 @@ class Window(Adw.ApplicationWindow):
 
     # ---------- handlers ----------
     def on_service_toggle(self, row, _pspec):
-        if self._refreshing or self.busy: return
+        if self._refreshing or self.busy:
+            # Not a user action we can honour right now: put the switch back
+            # on the real service state instead of leaving a lie on screen.
+            row.set_active(services.active("voice-input.service"))
+            return
         self.run_async(["start" if row.get_active() else "stop"], "Service state changed")
 
     def on_tray_toggle(self, row, _pspec):
-        if self._refreshing or self.busy: return
+        if self._refreshing or self.busy:
+            cfg = Config.load()
+            row.set_active(bool(cfg.tray_visible and services.active(services.TRAY_SERVICE)))
+            return
         cfg = Config.load()
         cfg.tray_visible = bool(row.get_active())
         cfg.save()
@@ -743,15 +807,32 @@ class Window(Adw.ApplicationWindow):
             services.start_tray()
             self.show_toast("Panel icon hidden")
 
+    def _model_info_cached(self, mid: str):
+        """ModelInfo for mid without re-reading the registry on every call.
+
+        reload_model_stores caches the full registry snapshot; only a cache
+        miss falls back to model_info(), guarded against entries that vanished
+        between the snapshot and the callback.
+        """
+        m = self._registry_models.get(mid)
+        if m is not None:
+            return m
+        try:
+            return model_info(mid)
+        except ValueError:
+            return None
+
     def on_installed_model_selection(self, *_):
         if not hasattr(self, "installed_action_row"): return
         mid = self.selected_installed_id(); cfg = Config.load()
-        if not mid:
+        m = self._model_info_cached(mid) if mid else None
+        if m is None:
+            # No selection, or the registry entry vanished: same "no model" branch.
             self.installed_action_row.set_subtitle("No models installed")
             self.model_use_button.set_sensitive(False); self.model_remove_button.set_sensitive(False)
             self.advanced_expander.set_sensitive(False)
             return
-        m = model_info(mid); active = mid == cfg.model
+        active = mid == cfg.model
         self.installed_action_row.set_subtitle(("Active" if active else "Installed") + (" · custom" if m.custom else ""))
         self.model_use_label.set_text("Active" if active else "Use")
         self.model_use_button.set_sensitive(not active and not self.busy)
@@ -759,7 +840,7 @@ class Window(Adw.ApplicationWindow):
         self.model_remove_button.set_visible(not active)
         self.advanced_expander.set_sensitive(True)
         self.advanced_backend_row.set_text(m.backend or "auto"); self.advanced_args_row.set_text(m.extra_args or "")
-        is_whisper = (m.backend or "").lower() == "whisper" or "whisper" in m.filename.lower() or "large-v3-turbo" in m.filename.lower()
+        is_whisper = is_whisper_model(m)
         self.whisper_decode_row.set_visible(is_whisper)
         if is_whisper:
             best_of = _best_of_from_args(m.extra_args or "")
@@ -769,18 +850,20 @@ class Window(Adw.ApplicationWindow):
     def on_available_model_selection(self, *_):
         if not hasattr(self, "available_action_row"): return
         mid = self.selected_available_id()
-        if not mid:
+        m = self._model_info_cached(mid) if mid else None
+        if m is None:
             self.available_action_row.set_subtitle("Nothing left to download")
             self.model_install_button.set_sensitive(False)
             return
-        m = model_info(mid)
         self.available_action_row.set_subtitle(f"{m.title} · {m.approx_size}")
         self.model_install_button.set_sensitive(not self.busy)
 
     def on_model_use(self, *_):
         mid = self.selected_installed_id()
         if mid:
-            self.run_async(["model", "use", mid, "--no-download"], f"Using {model_info(mid).title}")
+            m = self._model_info_cached(mid)
+            title = m.title if m else mid
+            self.run_async(["model", "use", mid, "--no-download"], f"Using {title}")
 
     def on_available_install(self, *_):
         mid = self.selected_available_id()
@@ -788,7 +871,10 @@ class Window(Adw.ApplicationWindow):
 
     def on_model_remove(self, *_):
         mid = self.selected_installed_id()
-        if mid: self.run_async(["model", "remove", mid], f"Removed {model_info(mid).title}")
+        if mid:
+            m = self._model_info_cached(mid)
+            title = m.title if m else mid
+            self.run_async(["model", "remove", mid], f"Removed {title}")
 
     def _download_part_path(self, mid: str) -> Path:
         dest = path_for(mid); return dest.with_suffix(dest.suffix + ".part")
@@ -828,7 +914,8 @@ class Window(Adw.ApplicationWindow):
                 else:
                     last = out.splitlines()[-1] if out else "Unknown download error"
                     self.download_progress.set_text("Failed"); self.show_toast(f"Download failed: {last}", timeout=8)
-                self.set_busy(False); self.reload_model_stores(mid); self.refresh(); return False
+                # refresh() reloads the stores with cfg.model on its own.
+                self.set_busy(False); self.refresh(); return False
             GLib.idle_add(done)
         threading.Thread(target=worker, daemon=True).start()
 
@@ -899,7 +986,7 @@ class Window(Adw.ApplicationWindow):
         if not mid: return
         backend = self.advanced_backend_row.get_text().strip() or "auto"; extra_args = self.advanced_args_row.get_text().strip()
         m = model_info(mid)
-        is_whisper = backend.lower() == "whisper" or "whisper" in m.filename.lower() or "large-v3-turbo" in m.filename.lower()
+        is_whisper = is_whisper_model(m)
         if is_whisper:
             extra_args = _set_best_of_arg(extra_args, self.whisper_decode_values[self.whisper_decode_row.get_selected()])
             self.advanced_args_row.set_text(extra_args)
@@ -916,7 +1003,16 @@ class Window(Adw.ApplicationWindow):
     def on_backend_selection(self, *_):
         if not hasattr(self, "backend_button"): return
         backend = self.backend_ids[self.backend_row.get_selected()]
-        cfg = Config.load(); ready = runtime_installed(backend); active = backend == cfg.backend
+        cfg = Config.load()
+        ready = self._runtime_value(backend)
+        if ready is None:
+            # Unknown (or stale) result: show Checking… and probe in background.
+            self._check_runtime_backend(backend)
+            self.backend_state_row.set_subtitle("Checking…")
+            self.backend_button_label.set_text("Build")
+            self.backend_button.set_sensitive(not self.busy)
+            return
+        active = backend == cfg.backend
         rebuild_required = False
         state = "Runtime ready" if ready else "Runtime not built"
         if backend == "cpu" and ready:
@@ -1012,7 +1108,8 @@ class Window(Adw.ApplicationWindow):
                 if p.returncode == 0: self.show_toast(success)
                 else:
                     last = out.splitlines()[-1] if out else "Unknown error"; self.show_toast(f"Error: {last}", timeout=8)
-                self.reload_model_stores(Config.load().model); self.refresh(); return False
+                # refresh() reloads the stores with cfg.model on its own.
+                self.refresh(); return False
             GLib.idle_add(done)
         threading.Thread(target=worker, daemon=True).start()
 

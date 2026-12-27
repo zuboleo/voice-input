@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import time
 import sys
+from dataclasses import fields
 from pathlib import Path
 from . import __version__
 from .config import Config
@@ -72,7 +73,6 @@ def migrate_legacy() -> None:
             else:
                 print(f"Removed legacy launcher: {p}")
 
-    cfg = Config.load()
     services.daemon_reload()
     cfg = Config.load()
     if was_running and model_installed(cfg.model) and runtime_installed(cfg.backend):
@@ -198,7 +198,9 @@ def cmd_model(args):
             print(m.id)
     elif args.action == "configure":
         m = set_advanced(args.model_id, backend=args.model_backend or "auto", extra_args=args.extra_args or "")
-        if cfg.model == args.model_id and model_installed(args.model_id):
+        # Restart only when the changed model is the selected one AND the
+        # service is actually running, not merely installed on disk.
+        if cfg.model == args.model_id and services.active("voice-input.service"):
             services.restart()
         print(f"Updated {m.id}: backend={m.backend}; extra_args={m.extra_args or '(none)'}")
     elif args.action == "unregister":
@@ -266,16 +268,42 @@ def cmd_runtime(args):
             print(f"Restarted Voice Input with rebuilt {args.backend} runtime")
 
 
+def _parse_bool_value(key: str, value: str) -> bool:
+    low = value.strip().lower()
+    if low in ("true", "1", "yes", "on"):
+        return True
+    if low in ("false", "0", "no", "off"):
+        return False
+    raise SystemExit(f"Invalid boolean for {key}: {value!r} (use true/false, 1/0, yes/no or on/off)")
+
+
 def cmd_config(args):
     cfg = Config.load()
     if args.action == "show":
         print(CONFIG_FILE.read_text(encoding="utf-8")); return
-    if not hasattr(cfg, args.key):
+    # Only dataclass fields are valid keys; hasattr() would also accept
+    # methods such as save/load.
+    if args.key not in {f.name for f in fields(cfg)}:
         raise SystemExit(f"Unknown config key: {args.key}")
     cur = getattr(cfg, args.key)
     val = args.value
-    if isinstance(cur, int): val = int(val)
-    elif isinstance(cur, float): val = float(val)
+    # bool must be checked before int: bool is a subclass of int.
+    if isinstance(cur, bool):
+        val = _parse_bool_value(args.key, val)
+    elif isinstance(cur, int):
+        try:
+            val = int(val)
+        except ValueError:
+            raise SystemExit(f"Invalid integer for {args.key}: {val!r}")
+    elif isinstance(cur, float):
+        try:
+            val = float(val)
+        except ValueError:
+            raise SystemExit(f"Invalid number for {args.key}: {val!r}")
+    if args.key == "threads":
+        lo, hi = 1, max(64, os.cpu_count() or 8)
+        if not lo <= val <= hi:
+            raise SystemExit(f"threads must be between {lo} and {hi}, got {val}")
     setattr(cfg, args.key, val)
     cfg.save()
     if args.restart:

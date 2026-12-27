@@ -12,8 +12,6 @@ class Config:
     cpu_acceleration: str = "native"
     language: str = "ru-en"
     hotkey: str = "KEY_RIGHTALT"
-    hold_ms: int = 300
-    double_ms: int = 350
     paste_mode: str = "ctrl-shift-v"
     paste_delay: float = 0.20
     whisper_terms: str = ""
@@ -28,11 +26,16 @@ class Config:
     def load(cls) -> "Config":
         ensure_dirs()
         if not CONFIG_FILE.exists():
-            cfg = cls(threads=min(12, os.cpu_count() or 8))
-            cfg.save()
-            return cfg
-        with CONFIG_FILE.open("rb") as f:
-            raw = tomllib.load(f)
+            return cls._fresh()
+        try:
+            with CONFIG_FILE.open("rb") as f:
+                raw = tomllib.load(f)
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+            bak = CONFIG_FILE.with_name(CONFIG_FILE.name + ".bak")
+            os.replace(CONFIG_FILE, bak)
+            print(f"voice-input: failed to parse {CONFIG_FILE} ({exc}); "
+                  f"broken file moved to {bak}, starting with defaults", flush=True)
+            return cls._fresh()
         vals = {}
         for k in asdict(cls()).keys():
             if k in raw:
@@ -49,15 +52,45 @@ class Config:
                 cfg.save()
         return cfg
 
+    @classmethod
+    def _fresh(cls) -> "Config":
+        cfg = cls(threads=min(12, os.cpu_count() or 8))
+        cfg.save()
+        return cfg
+
     def save(self) -> None:
         ensure_dirs()
         lines = []
         for k, v in asdict(self).items():
             if isinstance(v, str):
-                vv = '"' + v.replace('\\', '\\\\').replace('"', '\\"') + '"'
+                vv = '"' + _escape_toml_string(v) + '"'
             elif isinstance(v, bool):
                 vv = "true" if v else "false"
             else:
                 vv = str(v)
             lines.append(f"{k} = {vv}")
         CONFIG_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _escape_toml_string(s: str) -> str:
+    out = []
+    for ch in s:
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif ch == "\b":
+            out.append("\\b")
+        elif ch == "\f":
+            out.append("\\f")
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.append(f"\\u{ord(ch):04X}")
+        else:
+            out.append(ch)
+    return "".join(out)

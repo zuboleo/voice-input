@@ -8,4 +8,6 @@ Restart=on-failure
 RestartSec=2
 
 [Install]
+# default.target: ydotoold is a background service of the user session and
+# must run for the whole session, not only while a graphical session is up.
 WantedBy=default.target

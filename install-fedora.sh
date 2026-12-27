@@ -12,7 +12,14 @@ if [[ -z "$RPM" ]]; then
   echo "RPM was not produced" >&2
   exit 1
 fi
-sudo dnf install -y "$RPM"
+# Rebuilding the same version must not be silently dropped by dnf: reinstall it.
+BUILT_VERSION="$(rpm -qp --qf '%{VERSION}-%{RELEASE}' "$RPM")"
+INSTALLED_VERSION="$(rpm -q --qf '%{VERSION}-%{RELEASE}' voice-input 2>/dev/null || true)"
+if [[ -n "$INSTALLED_VERSION" && "$INSTALLED_VERSION" == "$BUILT_VERSION" ]]; then
+  sudo dnf reinstall -y "$RPM"
+else
+  sudo dnf install -y "$RPM"
+fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   sudo gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
 fi
