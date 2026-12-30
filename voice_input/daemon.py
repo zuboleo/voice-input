@@ -2,6 +2,7 @@ from __future__ import annotations
 import json
 import re
 import os
+import queue
 import signal
 import subprocess
 import sys
@@ -11,13 +12,14 @@ import time
 import wave
 from evdev import InputDevice, ecodes, list_devices
 from .config import Config
-from .paths import AUDIO_DIR
+from .paths import AUDIO_DIR, APP_ID, silent_unlink
 from .state import write_state
 from .models import info as model_info, installed as model_installed
 from .runtime import lid_binary
 
 RATE = 16000
 CHANNELS = 1
+MIN_CLIP_SECONDS = 0.20
 
 class VoiceDaemon:
     def __init__(self):
@@ -25,24 +27,46 @@ class VoiceDaemon:
         try:
             self.trigger = getattr(ecodes, self.cfg.hotkey)
         except AttributeError:
-            raise SystemExit(f"Unknown evdev hotkey: {self.cfg.hotkey}")
+            raise ValueError(
+                f"Unknown evdev hotkey: {self.cfg.hotkey!r}. "
+                "Fix the 'hotkey' value in the config file or in the GUI settings."
+            )
         self.asr_url = f"http://127.0.0.1:{self.cfg.asr_port}/v1/audio/transcriptions"
         self.lock = threading.RLock()
         self.recording = False
         self.mode = None
         self.capture_proc = None
         self.capture_path = None
-        self.down_at = 0.0
-        self.last_short_up = 0.0
         self.active_devices: set[str] = set()
         self.active_devices_lock = threading.Lock()
+        # One worker serializes the whole «transcribe → wl-copy → paste»
+        # pipeline, so consecutive dictations never interleave.
+        self.pipeline: queue.Queue = queue.Queue()
+        self.worker = threading.Thread(target=self._worker, daemon=True)
+        self.worker.start()
+        # Clean up orphaned WAV files left behind by a previous crashed run and
+        # reset a state file stuck at "processing" before announcing readiness.
+        for orphan in AUDIO_DIR.glob("voice-input-*.wav"):
+            try:
+                orphan.unlink()
+            except OSError:
+                pass
+        # Also resets a state file left stuck at "processing" by a crash.
         write_state("idle", detail="ready")
+
+    def _worker(self):
+        while True:
+            audio_path = self.pipeline.get()
+            try:
+                self.transcribe_and_paste(audio_path)
+            except Exception as e:
+                print("pipeline worker:", e, file=sys.stderr, flush=True)
 
     def notify(self, text: str):
         subprocess.Popen([
             "notify-send",
             "--app-name", "Voice Input",
-            "--icon", "io.github.voiceinput.VoiceInput",
+            "--icon", APP_ID,
             "Voice Input", text,
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -72,24 +96,29 @@ class VoiceDaemon:
         except (subprocess.TimeoutExpired, ProcessLookupError):
             pass
 
-    def begin(self, kind: str):
+    def begin(self, kind: str) -> bool:
         with self.lock:
             if self.recording:
-                return
+                return False
             fd, path = tempfile.mkstemp(prefix="voice-input-", suffix=".wav", dir=str(AUDIO_DIR))
             os.close(fd)
             try:
                 proc = self.start_capture(path)
             except Exception:
-                try: os.unlink(path)
-                except FileNotFoundError: pass
+                silent_unlink(path)
                 raise
             self.recording = True
             self.mode = kind
             self.capture_proc = proc
             self.capture_path = path
         write_state("recording", detail=self.cfg.hotkey)
-        self.notify("🎤 Запись…")
+        try:
+            self.notify("🎤 Запись…")
+        except (OSError, FileNotFoundError) as e:
+            # notify-send is best-effort; a missing binary must not kill the
+            # watch thread or abort the recording that already started.
+            print("notify:", e, file=sys.stderr, flush=True)
+        return True
 
     def take_capture(self):
         with self.lock:
@@ -100,14 +129,6 @@ class VoiceDaemon:
             self.mode = self.capture_proc = self.capture_path = None
             return proc, path
 
-    def discard(self):
-        proc, path = self.take_capture()
-        self.stop_capture(proc)
-        write_state("idle", detail="ready")
-        if path:
-            try: os.unlink(path)
-            except FileNotFoundError: pass
-
     @staticmethod
     def wav_duration(path: str) -> float:
         try:
@@ -117,16 +138,17 @@ class VoiceDaemon:
             return 0.0
 
     def finish(self):
-        proc, path = self.take_capture()
-        if not path:
-            return
-        self.stop_capture(proc)
-        if self.wav_duration(path) < 0.20:
-            try: os.unlink(path)
-            except FileNotFoundError: pass
-            return
-        write_state("processing", detail="transcribing")
-        threading.Thread(target=self.transcribe_and_paste, args=(path,), daemon=True).start()
+        with self.lock:
+            proc, path = self.take_capture()
+            if not path:
+                return
+            self.stop_capture(proc)
+            if self.wav_duration(path) < MIN_CLIP_SECONDS:
+                silent_unlink(path)
+                write_state("idle", detail="ready")
+                return
+            write_state("processing", detail="transcribing")
+            self.pipeline.put(path)
 
     @staticmethod
     def extract_text(payload) -> str:
@@ -150,6 +172,10 @@ class VoiceDaemon:
     def _language_request_fields(mode: str, backend: str) -> list[tuple[str, str]]:
         """Return OpenAI-transcription form fields for one request."""
         backend = (backend or "auto").lower()
+        # TinyASR takes exactly one language code and has no auto mode;
+        # ru-en falls back to Russian (the primary language of the pack).
+        if backend == "tinyasr":
+            return [("language", "ru" if mode in ("ru", "ru-en") else "en")]
         ask_backends = {
             "qwen3", "voxtral", "voxtral4b", "granite", "granite-4.1",
             "glm-asr", "ark-asr", "higgs-stt", "mimo-asr", "raon-speech",
@@ -350,8 +376,7 @@ class VoiceDaemon:
             write_state("error", error=str(e))
             self.notify("Ошибка распознавания")
         finally:
-            try: os.unlink(audio_path)
-            except FileNotFoundError: pass
+            silent_unlink(audio_path)
             if failed:
                 time.sleep(2.0)
             write_state("idle", detail="ready", clear_last_error=not failed)
@@ -380,8 +405,13 @@ class VoiceDaemon:
             print("Listening:", path, d.name, flush=True)
             for ev in d.read_loop():
                 if ev.type == ecodes.EV_KEY and ev.code == self.trigger:
-                    if ev.value == 1: self.on_down()
-                    elif ev.value == 0: self.on_up()
+                    try:
+                        if ev.value == 1: self.on_down()
+                        elif ev.value == 0: self.on_up()
+                    except Exception as e:
+                        # A failing event must not kill the watch thread; the
+                        # next event keeps being processed.
+                        print("event:", path, e, file=sys.stderr, flush=True)
         except OSError as e:
             print("device:", path, e, file=sys.stderr, flush=True)
         except Exception as e:
@@ -420,5 +450,8 @@ def main() -> int:
     if not model_installed(Config.load().model):
         print("No installed model selected. Configure Voice Input first.", flush=True)
         return 0
-    VoiceDaemon().run()
+    try:
+        VoiceDaemon().run()
+    except ValueError as e:
+        print(e, flush=True)
     return 0

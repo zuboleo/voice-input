@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import time
 import sys
+from dataclasses import fields
 from pathlib import Path
 from . import __version__
 from .config import Config
@@ -29,6 +30,7 @@ from .runtime import (
 )
 from .paths import DATA_HOME, MODELS_DIR, CONFIG_FILE, ensure_dirs
 from . import services
+from . import tinyasr_runtime
 from .state import read_state
 
 LEGACY_USER_UNITS = Path.home() / ".config/systemd/user"
@@ -72,7 +74,6 @@ def migrate_legacy() -> None:
             else:
                 print(f"Removed legacy launcher: {p}")
 
-    cfg = Config.load()
     services.daemon_reload()
     cfg = Config.load()
     if was_running and model_installed(cfg.model) and runtime_installed(cfg.backend):
@@ -99,6 +100,14 @@ def print_status(as_json=False):
         model_title = cfg.model or "No model selected"
         model_path = ""
         model_ok = False
+    _runtime_ok = runtime_installed(cfg.backend)
+    _runtime_path = str(runtime_binary(cfg.backend) or "")
+    try:
+        if getattr(model_info(cfg.model), "engine", "crispasr") == "tinyasr":
+            _runtime_ok = tinyasr_runtime.installed()
+            _runtime_path = str(tinyasr_runtime.shim_path()) if _runtime_ok else ""
+    except ValueError:
+        pass
     obj = {
         "version": __version__,
         "backend": cfg.backend,
@@ -106,8 +115,8 @@ def print_status(as_json=False):
         "model_title": model_title,
         "model_installed": model_ok,
         "model_path": model_path,
-        "runtime_installed": runtime_installed(cfg.backend),
-        "runtime_path": str(runtime_binary(cfg.backend) or ""),
+        "runtime_installed": _runtime_ok,
+        "runtime_path": _runtime_path,
         "threads": cfg.threads,
         "language": cfg.language,
         "hotkey": cfg.hotkey,
@@ -141,7 +150,16 @@ def cmd_setup(args):
     if args.threads:
         cfg.threads = args.threads
     cfg.save()
-    runtime_install(cfg.backend, jobs=args.jobs)
+    if args.model:
+        try:
+            if getattr(model_info(args.model), "engine", "crispasr") == "tinyasr":
+                tinyasr_runtime.install()
+            else:
+                runtime_install(cfg.backend, jobs=args.jobs)
+        except ValueError:
+            runtime_install(cfg.backend, jobs=args.jobs)
+    else:
+        runtime_install(cfg.backend, jobs=args.jobs)
     if args.model:
         model_install(cfg.model)
     if not in_input_group():
@@ -191,6 +209,7 @@ def cmd_model(args):
             backend=args.model_backend or "auto",
             extra_args=args.extra_args or "",
             sha256=args.sha256 or "",
+            engine=args.engine or "auto",
         )
         if args.json:
             print(json.dumps({"id": m.id, "title": m.title, "url": m.url, "size_bytes": m.size_bytes}, ensure_ascii=False))
@@ -198,7 +217,9 @@ def cmd_model(args):
             print(m.id)
     elif args.action == "configure":
         m = set_advanced(args.model_id, backend=args.model_backend or "auto", extra_args=args.extra_args or "")
-        if cfg.model == args.model_id and model_installed(args.model_id):
+        # Restart only when the changed model is the selected one AND the
+        # service is actually running, not merely installed on disk.
+        if cfg.model == args.model_id and services.active("voice-input.service"):
             services.restart()
         print(f"Updated {m.id}: backend={m.backend}; extra_args={m.extra_args or '(none)'}")
     elif args.action == "unregister":
@@ -212,11 +233,13 @@ def cmd_model(args):
         model_info(args.model_id)
         model_install(args.model_id)
     elif args.action == "use":
-        model_info(args.model_id)
+        meta = model_info(args.model_id)
         if not model_installed(args.model_id):
             if args.no_download:
                 raise SystemExit("Model is not installed")
             model_install(args.model_id)
+        if getattr(meta, "engine", "crispasr") == "tinyasr" and not tinyasr_runtime.installed():
+            tinyasr_runtime.install()
         cfg.model = args.model_id
         cfg.save()
         if services.ready():
@@ -252,7 +275,11 @@ def cmd_runtime(args):
     if args.action == "list":
         for b in ("cpu", "cuda"):
             print(f"{b:5} {'installed' if runtime_installed(b) else 'not installed'} {runtime_binary(b) or ''}")
+        print(f"{'tinyasr':5} {'installed' if tinyasr_runtime.installed() else 'not installed'} {tinyasr_runtime.shim_path() if tinyasr_runtime.installed() else ''}")
     elif args.action == "install":
+        if args.backend == "tinyasr":
+            tinyasr_runtime.install(rebuild=args.rebuild)
+            return
         cfg = Config.load()
         if args.backend == "cpu" and getattr(args, "cpu_acceleration", None):
             cfg.cpu_acceleration = args.cpu_acceleration
@@ -266,16 +293,42 @@ def cmd_runtime(args):
             print(f"Restarted Voice Input with rebuilt {args.backend} runtime")
 
 
+def _parse_bool_value(key: str, value: str) -> bool:
+    low = value.strip().lower()
+    if low in ("true", "1", "yes", "on"):
+        return True
+    if low in ("false", "0", "no", "off"):
+        return False
+    raise SystemExit(f"Invalid boolean for {key}: {value!r} (use true/false, 1/0, yes/no or on/off)")
+
+
 def cmd_config(args):
     cfg = Config.load()
     if args.action == "show":
         print(CONFIG_FILE.read_text(encoding="utf-8")); return
-    if not hasattr(cfg, args.key):
+    # Only dataclass fields are valid keys; hasattr() would also accept
+    # methods such as save/load.
+    if args.key not in {f.name for f in fields(cfg)}:
         raise SystemExit(f"Unknown config key: {args.key}")
     cur = getattr(cfg, args.key)
     val = args.value
-    if isinstance(cur, int): val = int(val)
-    elif isinstance(cur, float): val = float(val)
+    # bool must be checked before int: bool is a subclass of int.
+    if isinstance(cur, bool):
+        val = _parse_bool_value(args.key, val)
+    elif isinstance(cur, int):
+        try:
+            val = int(val)
+        except ValueError:
+            raise SystemExit(f"Invalid integer for {args.key}: {val!r}")
+    elif isinstance(cur, float):
+        try:
+            val = float(val)
+        except ValueError:
+            raise SystemExit(f"Invalid number for {args.key}: {val!r}")
+    if args.key == "threads":
+        lo, hi = 1, max(64, os.cpu_count() or 8)
+        if not lo <= val <= hi:
+            raise SystemExit(f"threads must be between {lo} and {hi}, got {val}")
     setattr(cfg, args.key, val)
     cfg.save()
     if args.restart:
@@ -430,7 +483,7 @@ def build_parser():
 
     s = sp.add_parser("model"); msp=s.add_subparsers(dest="action", required=True)
     x=msp.add_parser("list"); x.set_defaults(func=cmd_model)
-    x=msp.add_parser("add"); x.add_argument("url"); x.add_argument("--name"); x.add_argument("--file"); x.add_argument("--backend", dest="model_backend", default="auto"); x.add_argument("--extra-args", default=""); x.add_argument("--sha256"); x.add_argument("--json", action="store_true"); x.set_defaults(func=cmd_model)
+    x=msp.add_parser("add"); x.add_argument("url"); x.add_argument("--name"); x.add_argument("--file"); x.add_argument("--backend", dest="model_backend", default="auto"); x.add_argument("--extra-args", default=""); x.add_argument("--sha256"); x.add_argument("--engine", choices=["auto", "crispasr", "tinyasr"], default="auto"); x.add_argument("--json", action="store_true"); x.set_defaults(func=cmd_model)
     x=msp.add_parser("configure"); x.add_argument("model_id"); x.add_argument("--backend", dest="model_backend", default="auto"); x.add_argument("--extra-args", default=""); x.set_defaults(func=cmd_model)
     x=msp.add_parser("unregister"); x.add_argument("model_id"); x.add_argument("--keep-file", action="store_true"); x.set_defaults(func=cmd_model)
     x=msp.add_parser("install"); x.add_argument("model_id"); x.set_defaults(func=cmd_model)
@@ -439,7 +492,7 @@ def build_parser():
 
     s=sp.add_parser("runtime"); rsp=s.add_subparsers(dest="action", required=True)
     x=rsp.add_parser("list"); x.set_defaults(func=cmd_runtime)
-    x=rsp.add_parser("install"); x.add_argument("backend", choices=["cpu","cuda"]); x.add_argument("--jobs", type=int); x.add_argument("--rebuild", action="store_true"); x.add_argument("--cpu-acceleration", choices=["native","openblas"]); x.set_defaults(func=cmd_runtime)
+    x=rsp.add_parser("install"); x.add_argument("backend", choices=["cpu","cuda","tinyasr"]); x.add_argument("--jobs", type=int); x.add_argument("--rebuild", action="store_true"); x.add_argument("--cpu-acceleration", choices=["native","openblas"]); x.set_defaults(func=cmd_runtime)
     x=rsp.add_parser("ensure-lid"); x.add_argument("backend", nargs="?", choices=["cpu","cuda"]); x.add_argument("--jobs", type=int); x.set_defaults(func=cmd_runtime)
 
     s=sp.add_parser("config"); csp=s.add_subparsers(dest="action", required=True)

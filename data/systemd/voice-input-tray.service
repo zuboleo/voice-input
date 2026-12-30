@@ -10,4 +10,6 @@ Restart=on-failure
 RestartSec=2
 
 [Install]
+# graphical-session.target: the tray indicator lives together with the GNOME
+# graphical session; it is started when the session starts and stopped with it.
 WantedBy=graphical-session.target

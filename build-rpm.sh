@@ -23,9 +23,10 @@ rm -rf "$TMP/$NAME-$VERSION/.rpmbuild" "$TMP/$NAME-$VERSION/dist" "$TMP/$NAME-$V
 find "$TMP/$NAME-$VERSION" -type d -name __pycache__ -prune -exec rm -rf {} +
 
 tar -C "$TMP" -czf "$TOP/SOURCES/$NAME-$VERSION.tar.gz" "$NAME-$VERSION"
-sed -E "s/^(Version:[[:space:]]*).*/\1$VERSION/" "$HERE/packaging/voice-input.spec" > "$TOP/SPECS/voice-input.spec"
+cp "$HERE/packaging/voice-input.spec" "$TOP/SPECS/voice-input.spec"
 
-rpmbuild --define "_topdir $TOP" -ba "$TOP/SPECS/voice-input.spec"
+# Single source of truth for the version: voice_input/__init__.py.
+rpmbuild --define "_topdir $TOP" --define "_version $VERSION" -ba "$TOP/SPECS/voice-input.spec"
 find "$TOP/RPMS" -type f -name '*.rpm' -exec cp -v {} "$DIST/" \;
 find "$TOP/SRPMS" -type f -name '*.rpm' -exec cp -v {} "$DIST/" \;
 echo "Built packages in: $DIST"

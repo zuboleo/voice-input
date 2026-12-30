@@ -1,0 +1,7 @@
+# Единый список устанавливаемых systemd-юнитов (пользовательские).
+# Зеркало CORE_SERVICES + TRAY_SERVICE в voice_input/services.py;
+# используется спек-ом (%install) и install-dev.sh.
+voice-input.service
+voice-input-asr.service
+voice-input-tray.service
+voice-input-ydotool.service
