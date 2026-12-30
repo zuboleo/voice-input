@@ -16,10 +16,19 @@ def daemon_reload():
 
 def ready():
     from .config import Config
-    from .models import installed as model_installed
+    from .models import installed as model_installed, info as model_info
     from .runtime import installed as runtime_installed
     cfg = Config.load()
-    return model_installed(cfg.model) and runtime_installed(cfg.backend)
+    if not model_installed(cfg.model):
+        return False
+    try:
+        meta = model_info(cfg.model)
+    except ValueError:
+        return False
+    if getattr(meta, "engine", "crispasr") == "tinyasr":
+        from .tinyasr_runtime import installed as tinyasr_installed
+        return tinyasr_installed()
+    return runtime_installed(cfg.backend)
 
 
 def enable_start():

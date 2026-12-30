@@ -18,7 +18,7 @@ from gi.repository import Adw, Gtk, GLib, Gio, Gdk
 from . import __version__
 from .config import Config
 from .key_capture import capture_key
-from .models import all_models, info as model_info, path_for, register_custom, discover_hf_files, _hf_repo_parts, format_size, is_whisper_model, MIN_MODEL_BYTES
+from .models import all_models, info as model_info, path_for, register_custom, discover_hf_files, discover_tinyasr_files, _hf_repo_parts, _is_tinyasr_repo, format_size, is_whisper_model, MIN_MODEL_BYTES
 from .runtime import installed as runtime_installed, cpu_acceleration_installed
 from .paths import MODELS_DIR, APP_ID
 from . import services
@@ -507,7 +507,7 @@ class Window(Adw.ApplicationWindow):
         self.download_progress.set_show_text(True); self.download_progress.set_size_request(260, -1)
         self.download_row.add_suffix(self.download_progress); self.download_row.set_visible(False); available_group.add(self.download_row)
 
-        self.custom_expander = Adw.ExpanderRow(title="Add model from URL", subtitle="Hugging Face repository or direct model file; official MOSS checkpoints are converted automatically")
+        self.custom_expander = Adw.ExpanderRow(title="Add model from URL", subtitle="Hugging Face repository or direct model file; official MOSS checkpoints and TinyASR packs are handled automatically")
         self.custom_expander.set_icon_name("list-add-symbolic")
         self.custom_url_row = Adw.EntryRow(title="Hugging Face / model URL")
         self.custom_name_row = Adw.EntryRow(title="Display name (optional)")
@@ -943,7 +943,12 @@ class Window(Adw.ApplicationWindow):
             if not is_official_moss:
                 self.set_busy(True)
                 def discover_worker():
-                    try: files = discover_hf_files(owner, repo); err = None
+                    try:
+                        if _is_tinyasr_repo(owner, repo):
+                            files = discover_tinyasr_files(owner, repo)
+                        else:
+                            files = discover_hf_files(owner, repo)
+                        err = None
                     except Exception as e: files = []; err = str(e)
                     def discovered():
                         self.set_busy(False)

@@ -172,6 +172,10 @@ class VoiceDaemon:
     def _language_request_fields(mode: str, backend: str) -> list[tuple[str, str]]:
         """Return OpenAI-transcription form fields for one request."""
         backend = (backend or "auto").lower()
+        # TinyASR takes exactly one language code and has no auto mode;
+        # ru-en falls back to Russian (the primary language of the pack).
+        if backend == "tinyasr":
+            return [("language", "ru" if mode in ("ru", "ru-en") else "en")]
         ask_backends = {
             "qwen3", "voxtral", "voxtral4b", "granite", "granite-4.1",
             "glm-asr", "ark-asr", "higgs-stt", "mimo-asr", "raon-speech",

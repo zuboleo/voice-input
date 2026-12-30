@@ -42,6 +42,7 @@ class ModelInfo:
     source: str = ""
     installer: str = "download"
     quant: str = ""
+    engine: str = "crispasr"
 
 
 # Legacy metadata is used only to preserve already downloaded 0.9.30 models.
@@ -146,6 +147,8 @@ def infer_backend(name: str, source: str = "", requested: str = "auto") -> str:
     if req and req != "auto":
         return req
     text = f"{name} {source}".lower()
+    if ".tzf" in text or "tinyasr" in text:
+        return "tinyasr"
     if "nemotron" in text:
         return "nemotron"
     if "moss-transcribe-diarize" in text or "moss_transcribe_diarize" in text:
@@ -165,6 +168,17 @@ def is_whisper_model(m: ModelInfo) -> bool:
     return "whisper" in low or "large-v3-turbo" in low
 
 def _custom_info(model_id: str, rec: dict) -> ModelInfo:
+    engine = str(rec.get("engine") or "").strip().lower()
+    if engine not in ("crispasr", "tinyasr"):
+        engine = "tinyasr" if str(rec.get("installer") or "") == "tinyasr-hf" else "crispasr"
+    if engine == "tinyasr":
+        backend = "tinyasr"
+    else:
+        backend = infer_backend(
+            str(rec.get("filename") or rec.get("title") or model_id),
+            str(rec.get("source") or rec.get("url") or ""),
+            str(rec.get("backend") or "auto"),
+        )
     return ModelInfo(
         id=model_id,
         title=str(rec.get("title") or model_id),
@@ -173,17 +187,18 @@ def _custom_info(model_id: str, rec: dict) -> ModelInfo:
         approx_size=str(rec.get("approx_size") or "unknown size"),
         size_bytes=int(rec.get("size_bytes") or 0),
         sha256=(str(rec.get("sha256")) or None) if rec.get("sha256") else None,
-        backend=infer_backend(
-            str(rec.get("filename") or rec.get("title") or model_id),
-            str(rec.get("source") or rec.get("url") or ""),
-            str(rec.get("backend") or "auto"),
-        ),
-        extra_args=str(rec.get("extra_args") or ""),
+        backend=backend,
+        extra_args=str(rec.get("extra_args") or "") if engine != "tinyasr" else "",
         custom=True,
         source=str(rec.get("source") or rec.get("url") or "custom"),
         installer=str(rec.get("installer") or "download"),
         quant=str(rec.get("quant") or ""),
+        engine=engine,
     )
+
+
+def is_tinyasr_model(m: ModelInfo) -> bool:
+    return getattr(m, "engine", "crispasr") == "tinyasr" or (m.backend or "").lower() == "tinyasr"
 
 
 def all_models() -> dict[str, ModelInfo]:
@@ -211,12 +226,23 @@ def path_for(model_id: str) -> Path:
     return MODELS_DIR / info(model_id).filename
 
 
+def tinyasr_vad_path(model_id: str) -> Path:
+    """Decompressed Silero VAD companion for a TinyASR model."""
+    return MODELS_DIR / f"{model_id}.silero_vad.onnx"
+
+
 def installed(model_id: str) -> bool:
     try:
+        m = info(model_id)
         p = path_for(model_id)
     except ValueError:
         return False
-    return p.is_file() and p.stat().st_size > MIN_MODEL_BYTES
+    if not p.is_file() or p.stat().st_size <= MIN_MODEL_BYTES:
+        return False
+    if is_tinyasr_model(m):
+        vad = tinyasr_vad_path(model_id)
+        return vad.is_file() and vad.stat().st_size > 1024
+    return True
 
 
 def _sha256(path: Path) -> str:
@@ -283,6 +309,30 @@ def discover_hf_files(owner: str, repo: str) -> list[str]:
         if "f32" in low: return (4, low)
         return (5, low)
     return sorted(candidates, key=rank)
+
+
+def discover_tinyasr_files(owner: str, repo: str) -> list[str]:
+    """Return TinyASR runtime packs (``models/*.tzf.gz``) of a HF repository."""
+    api = f"https://huggingface.co/api/models/{urllib.parse.quote(owner)}/{urllib.parse.quote(repo)}"
+    req = urllib.request.Request(api, headers={"User-Agent": f"voice-input/{__version__}"})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        data = json.load(resp)
+    candidates = []
+    for item in data.get("siblings") or []:
+        name = item.get("rfilename") if isinstance(item, dict) else None
+        if name and name.startswith("models/") and name.lower().endswith(".tzf.gz"):
+            candidates.append(name)
+    if not candidates:
+        raise ValueError("No TinyASR .tzf.gz pack was found in this Hugging Face repository")
+    return sorted(candidates)
+
+
+def _is_tinyasr_repo(owner: str, repo: str) -> bool:
+    return owner.lower() == "telegrammessenger" and repo.lower() == "tinyasr"
+
+
+def _is_tinyasr_file(name: str) -> bool:
+    return name.strip().lower().endswith(".tzf.gz")
 
 
 def _discover_hf_file(owner: str, repo: str) -> str:
@@ -372,6 +422,69 @@ def _register_moss_hf(source_url: str, *, title: str = "") -> ModelInfo:
     return _custom_info(model_id, rec)
 
 
+def _register_tinyasr(
+    source_url: str,
+    *,
+    repo_file: str = "",
+    title: str = "",
+    sha256: str = "",
+) -> ModelInfo:
+    """Register a TinyASR ``*.tzf.gz`` pack. The stored file is the
+    decompressed ``.tzf``; the Silero VAD is downloaded alongside at install."""
+    hf = _hf_repo_parts(source_url.strip())
+    file_name = repo_file.strip().lstrip("/")
+    if not file_name:
+        parsed = urllib.parse.urlparse(source_url.strip())
+        parts = [urllib.parse.unquote(x) for x in parsed.path.split("/") if x]
+        if len(parts) >= 5 and parts[2] in ("blob", "resolve"):
+            file_name = "/".join(parts[4:])
+    if not _is_tinyasr_file(file_name):
+        raise ValueError("TinyASR models must be a .tzf.gz pack file")
+    if hf and file_name and not file_name.startswith("models/"):
+        file_name = f"models/{file_name}"
+    if hf:
+        owner, repo = hf
+        direct = f"https://huggingface.co/{owner}/{repo}/resolve/main/{urllib.parse.quote(file_name, safe='/')}?download=true"
+        source = f"{owner}/{repo}"
+    else:
+        direct = source_url.strip()
+        source = direct
+    pack_stem = file_name.rsplit("/", 1)[-1][: -len(".tzf.gz")]
+    digest = hashlib.sha256((source_url + "\0" + file_name).encode("utf-8")).hexdigest()[:8]
+    model_id = f"custom-tinyasr-{_slug(pack_stem)}-{digest}"
+    display_title = title.strip() or f"TinyASR {pack_stem}"
+    size = _probe_size(direct)
+    rec = {
+        "title": display_title,
+        "filename": f"{model_id}.tzf",
+        "url": direct,
+        "approx_size": format_size(size),
+        "size_bytes": size,
+        "sha256": sha256.strip().lower() or None,
+        "backend": "tinyasr",
+        "extra_args": "",
+        "source": source,
+        "installer": "tinyasr-hf",
+        "engine": "tinyasr",
+    }
+    with _REGISTRY_LOCK:
+        raw = _load_registry()
+        raw["custom"][model_id] = rec
+        _save_registry(raw)
+    return _custom_info(model_id, rec)
+
+
+def _looks_tinyasr(source_url: str, repo_file: str = "", engine: str = "auto") -> bool:
+    if (engine or "auto").strip().lower() == "tinyasr":
+        return True
+    if _is_tinyasr_file(repo_file or ""):
+        return True
+    if ".tzf.gz" in source_url.strip().lower():
+        return True
+    hf = _hf_repo_parts(source_url.strip())
+    return bool(hf and _is_tinyasr_repo(*hf))
+
+
 def register_custom(
     source_url: str,
     *,
@@ -380,7 +493,18 @@ def register_custom(
     backend: str = "auto",
     extra_args: str = "",
     sha256: str = "",
+    engine: str = "auto",
 ) -> ModelInfo:
+    if _looks_tinyasr(source_url, repo_file, engine):
+        # A bare TinyASR repo URL has 38 packs: require an explicit file.
+        parsed = urllib.parse.urlparse(source_url.strip())
+        parts = [x for x in parsed.path.split("/") if x]
+        is_direct_file = len(parts) >= 5 and parts[2] in ("blob", "resolve")
+        if not repo_file.strip() and not is_direct_file and ".tzf.gz" not in source_url.lower():
+            raise ValueError(
+                "Choose a TinyASR pack file (for example models/en-ru-uk.tzf.gz) in the model picker"
+            )
+        return _register_tinyasr(source_url, repo_file=repo_file, title=title, sha256=sha256)
     if _moss_hf_repo(source_url, repo_file):
         return _register_moss_hf(source_url, title=title)
     direct_url, remote_name, source = resolve_source_url(source_url, repo_file)
@@ -414,8 +538,13 @@ def set_advanced(model_id: str, *, backend: str, extra_args: str) -> ModelInfo:
     with _REGISTRY_LOCK:
         raw = _load_registry()
         if model_id in raw.get("custom", {}):
-            raw["custom"][model_id]["backend"] = backend
-            raw["custom"][model_id]["extra_args"] = extra_args
+            # TinyASR has no CrispASR backend or launch arguments.
+            if str(raw["custom"][model_id].get("installer") or "") == "tinyasr-hf":
+                raw["custom"][model_id]["backend"] = "tinyasr"
+                raw["custom"][model_id]["extra_args"] = ""
+            else:
+                raw["custom"][model_id]["backend"] = backend
+                raw["custom"][model_id]["extra_args"] = extra_args
         else:
             raise ValueError(f"Unknown model: {model_id}")
         _save_registry(raw)
@@ -537,12 +666,60 @@ def _install_moss_hf(m: ModelInfo, dest: Path) -> Path:
         shutil.rmtree(work_root, ignore_errors=True)
 
 
+def _download_gz(url: str, dest: Path, *, sha256: str | None = None) -> Path:
+    """Download a .gz URL and decompress it to dest (atomic via .part files)."""
+    import gzip
+
+    curl = shutil.which("curl")
+    if not curl:
+        raise RuntimeError("curl is required to download models")
+    part_gz = dest.with_suffix(dest.suffix + ".part.gz")
+    part_gz.unlink(missing_ok=True)
+    subprocess.run([curl, "-L", "--fail", "--retry", "3", "--retry-delay", "2",
+                    "-C", "-", "-o", str(part_gz), url], check=True)
+    if sha256:
+        got = _sha256(part_gz)
+        if got != sha256.lower():
+            part_gz.unlink(missing_ok=True)
+            raise RuntimeError(f"SHA256 mismatch: expected {sha256}, got {got}")
+    part = dest.with_suffix(dest.suffix + ".part")
+    part.unlink(missing_ok=True)
+    with gzip.open(part_gz, "rb") as src, part.open("wb") as out:
+        shutil.copyfileobj(src, out, length=1024 * 1024)
+    part_gz.unlink(missing_ok=True)
+    os.replace(part, dest)
+    return dest
+
+
+def _tinyasr_vad_url(m: ModelInfo) -> str:
+    parsed = urllib.parse.urlparse(m.url)
+    parts = [urllib.parse.unquote(x) for x in parsed.path.split("/") if x]
+    if parsed.netloc.lower() in ("huggingface.co", "www.huggingface.co") and len(parts) >= 2:
+        return (f"https://huggingface.co/{parts[0]}/{parts[1]}"
+                "/resolve/main/models/silero_vad.onnx.gz?download=true")
+    if "/" in m.source and not m.source.startswith("http"):
+        return (f"https://huggingface.co/{m.source}"
+                "/resolve/main/models/silero_vad.onnx.gz?download=true")
+    raise RuntimeError(f"Cannot locate Silero VAD companion for {m.id}")
+
+
+def _install_tinyasr_hf(m: ModelInfo, dest: Path) -> Path:
+    """Download the .tzf.gz pack and Silero VAD, storing both decompressed."""
+    ensure_dirs()
+    print(f"Downloading {m.title} ({m.approx_size})...")
+    _download_gz(m.url, dest, sha256=m.sha256)
+    _download_gz(_tinyasr_vad_url(m), tinyasr_vad_path(m.id))
+    print(f"Installed: {dest}")
+    return dest
+
+
 def install(model_id: str) -> Path:
     ensure_dirs()
     m = info(model_id)
     dest = path_for(model_id)
     if installed(model_id):
-        if m.sha256 and _sha256(dest) != m.sha256:
+        # TinyASR sha256 (if any) covers the .gz download, not the .tzf.
+        if m.sha256 and m.installer != "tinyasr-hf" and _sha256(dest) != m.sha256:
             print(f"Checksum mismatch for existing {dest}; re-downloading")
         else:
             print(f"Already installed: {dest}")
@@ -550,6 +727,9 @@ def install(model_id: str) -> Path:
 
     if m.installer == "moss-hf":
         return _install_moss_hf(m, dest)
+
+    if m.installer == "tinyasr-hf":
+        return _install_tinyasr_hf(m, dest)
 
     part = dest.with_suffix(dest.suffix + ".part")
     curl = shutil.which("curl")
@@ -573,6 +753,11 @@ def remove(model_id: str) -> None:
     p.unlink(missing_ok=True)
     part = p.with_suffix(p.suffix + ".part")
     part.unlink(missing_ok=True)
+    try:
+        if is_tinyasr_model(info(model_id)):
+            tinyasr_vad_path(model_id).unlink(missing_ok=True)
+    except ValueError:
+        pass
     if existed:
         print(f"Removed: {p}")
     else:

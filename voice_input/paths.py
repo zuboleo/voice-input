@@ -12,6 +12,8 @@ CONFIG_FILE = CONFIG_HOME / "config.toml"
 MODELS_DIR = DATA_HOME / "models"
 RUNTIME_DIR = DATA_HOME / "runtime"
 CRISP_SRC = DATA_HOME / "CrispASR"
+TINYASR_SRC = DATA_HOME / "tinyasr"
+TINYASR_BUILD_DIR = DATA_HOME / "tinyasr-build"
 AUDIO_DIR = Path(os.environ.get("VOICE_INPUT_AUDIO_DIR", "/tmp"))
 
 def silent_unlink(path) -> None:

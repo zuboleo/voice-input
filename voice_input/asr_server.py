@@ -22,6 +22,9 @@ def main() -> int:
     if not model_installed(cfg.model):
         print(f"Model is not installed: {cfg.model}. Run: voice-input model install {cfg.model}", flush=True)
         return 0
+    if getattr(meta, "engine", "crispasr") == "tinyasr" or (meta.backend or "").lower() == "tinyasr":
+        from .tinyasr_server import main as tinyasr_main
+        return tinyasr_main()
     exe = binary(cfg.backend)
     if not exe:
         print(f"Runtime is not installed for {cfg.backend}. Run: voice-input runtime install {cfg.backend}", flush=True)

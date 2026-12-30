@@ -25,7 +25,7 @@ Log out and back in. Enable the GNOME AppIndicator extension if you want a panel
 ## First-time setup
 
 1. In the runtime settings, build the CPU or CUDA backend. CUDA requires a working NVIDIA driver and CUDA toolkit including `nvcc`.
-2. In **Recognition → Add model from URL**, enter a Hugging Face model repository or direct model file URL. Choose a compatible GGUF or Whisper GGML file.
+2. In **Recognition → Add model from URL**, enter a Hugging Face model repository or direct model file URL. Choose a compatible GGUF or Whisper GGML file. TinyASR packs (`TelegramMessenger/TinyASR`, `*.tzf.gz`) are also supported: pick a language pack, then build the TinyASR runtime (`voice-inputctl runtime install tinyasr`, requires the Rust toolchain). TinyASR models use an explicit single language (`ru` or `en`).
 3. Register the model, then explicitly choose **Install** to download and select it.
 4. Configure the language and push-to-talk key in the application. Start the service once an installed model and runtime are available.
 
