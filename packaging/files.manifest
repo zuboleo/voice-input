@@ -18,6 +18,8 @@
 /usr/lib/voice-input/voice_input/services.py
 /usr/lib/voice-input/voice_input/state.py
 /usr/lib/voice-input/voice_input/tray.py
+/usr/lib/voice-input/voice_input/tinyasr_runtime.py
+/usr/lib/voice-input/voice_input/tinyasr_server.py
 /usr/lib/systemd/user/voice-input.service
 /usr/lib/systemd/user/voice-input-asr.service
 /usr/lib/systemd/user/voice-input-tray.service
