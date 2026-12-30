@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 import tempfile
@@ -29,9 +30,14 @@ def _run_tray_suite_in_clean_interpreter() -> tuple[int, str]:
     """
     global _SUBPROCESS_CACHE
     if _SUBPROCESS_CACHE is None:
+        # Mark the child so a still-unimportable tray (e.g. no Gtk 3.0
+        # typelib in a headless container) skips instead of recursing.
+        env = dict(os.environ)
+        env["VOICE_INPUT_TRAY_CLEAN"] = "1"
         p = subprocess.run(
             [sys.executable, "-m", "unittest", "tests.test_tray", "-q"],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            env=env,
         )
         _SUBPROCESS_CACHE = (p.returncode, p.stdout or "")
     return _SUBPROCESS_CACHE
@@ -49,6 +55,8 @@ class TrayTests(unittest.TestCase):
 
     def make_tray(self):
         if tray_mod is None:
+            if os.environ.get("VOICE_INPUT_TRAY_CLEAN"):
+                self.skipTest(f"tray module unavailable in clean interpreter: {TRAY_IMPORT_ERROR}")
             rc, out = _run_tray_suite_in_clean_interpreter()
             self.assertEqual(rc, 0, f"tray suite failed in clean interpreter:\n{out}")
             self.skipTest(f"tray module unavailable in-process (Gtk namespace pinned): {TRAY_IMPORT_ERROR}")
