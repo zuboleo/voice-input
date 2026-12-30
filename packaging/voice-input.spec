@@ -44,6 +44,7 @@ directory.
 rm -rf %{buildroot}
 install -d %{buildroot}/usr/lib/voice-input/voice_input
 install -pm0644 voice_input/*.py %{buildroot}/usr/lib/voice-input/voice_input/
+install -pm0644 voice_input/tinyasr_shim.c %{buildroot}/usr/lib/voice-input/voice_input/
 
 install -d %{buildroot}%{_bindir}
 install -pm0755 voice-input %{buildroot}%{_bindir}/voice-input
